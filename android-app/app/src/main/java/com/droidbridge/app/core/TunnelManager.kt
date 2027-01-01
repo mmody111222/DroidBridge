@@ -1,11 +1,13 @@
 package com.droidbridge.app.core
 
 import android.content.Context
+import android.net.ConnectivityManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.Inet4Address
 import java.util.regex.Pattern
 
 class TunnelManager(private val context: Context) {
@@ -94,6 +96,10 @@ class TunnelManager(private val context: Context) {
                 if (caFile != null && caFile.exists()) {
                     env["SSL_CERT_FILE"] = caFile.absolutePath
                 }
+                val sysDns = detectSystemDns()
+                if (sysDns.isNotBlank()) {
+                    env["DROIDBRIDGE_DNS"] = sysDns
+                }
 
                 val proc = pb.start()
                 process = proc
@@ -103,14 +109,14 @@ class TunnelManager(private val context: Context) {
                     BridgeState.log("Tunnel", "NAMED_TUNNEL_STARTING", "Using configured Zero Trust token")
                 }
 
-                var lastImportantLine = ""
+                var lastErrLine = ""
                 proc.inputStream.bufferedReader().useLines { lines ->
                     for (line in lines) {
                         val trimmed = line.trim()
                         if (trimmed.isEmpty()) continue
-                        if (trimmed.contains("ERR", ignoreCase = true) || trimmed.contains("failed", ignoreCase = true) || trimmed.contains("error", ignoreCase = true)) {
-                            lastImportantLine = trimmed.take(140)
-                            BridgeState.log("Tunnel", "LOG", lastImportantLine)
+                        if (trimmed.contains(" ERR ") || trimmed.contains("FTL ") || trimmed.contains("failed to request quick Tunnel", ignoreCase = true)) {
+                            lastErrLine = trimmed.take(150)
+                            BridgeState.log("Tunnel", "ERR", lastErrLine)
                         }
                         val matcher = QUICK_TUNNEL_REGEX.matcher(trimmed)
                         if (matcher.find()) {
@@ -129,7 +135,7 @@ class TunnelManager(private val context: Context) {
 
                 val exitCode = proc.waitFor()
                 if (process === proc) {
-                    val reason = if (lastImportantLine.isNotBlank()) "Exit $exitCode: $lastImportantLine" else "Stopped (exit $exitCode)"
+                    val reason = if (lastErrLine.isNotBlank()) "Exit $exitCode: $lastErrLine" else "Stopped (exit $exitCode)"
                     BridgeState.update {
                         it.copy(tunnelUrl = null, tunnelStatus = reason)
                     }
@@ -142,6 +148,21 @@ class TunnelManager(private val context: Context) {
                 }
                 BridgeState.log("Tunnel", "ERROR", msg)
             }
+        }
+    }
+
+    private fun detectSystemDns(): String {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return ""
+            val lp = cm.getLinkProperties(network) ?: return ""
+            lp.dnsServers
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .distinct()
+                .joinToString(",")
+        } catch (_: Exception) {
+            ""
         }
     }
 
