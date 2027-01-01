@@ -64,6 +64,10 @@
         </div>
 
         <div class="screen-wrap hidden" id="screenWrap">
+          <div class="stream-loader" id="streamLoader" role="status" aria-live="polite">
+            <span class="loader-ring" aria-hidden="true"></span>
+            <span data-i18n="loadingStream">جاري تحميل البث المباشر...</span>
+          </div>
           <canvas id="screenCanvas" width="360" height="780" tabindex="0" aria-label="Interactive Android Screen. Click to tap, drag to swipe, scroll to scroll."></canvas>
           <canvas id="overlayCanvas" width="360" height="780" aria-hidden="true"></canvas>
           <div class="touch-ripple hidden" id="touchRipple" aria-hidden="true"></div>
@@ -110,7 +114,8 @@
     <!-- Right Pane: Tabbed Device Management, Termux Shell, Files, Recordings & AI MCP -->
     <section class="tools-pane" aria-label="Device tools">
       <div class="tabs" role="tablist" aria-label="Control modules">
-        <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="apps" data-i18n="tabApps">التطبيقات</button>
+        <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="voice" data-i18n="tabVoice">المساعد الصوتي</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="apps" data-i18n="tabApps">التطبيقات</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="settings" data-i18n="tabSettings">الإعدادات</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="uitree" data-i18n="tabUiTree">شجرة الواجهة</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="shell" data-i18n="tabShell">الطرفية Shell</button>
@@ -119,8 +124,42 @@
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="ai" data-i18n="tabAi">ربط AI / MCP</button>
       </div>
 
+      <!-- TAB: VOICE & SMART AGENT -->
+      <div class="tab-panel active" id="panel-voice" role="tabpanel">
+        <div class="voice-toolbar">
+          <div class="voice-status">
+            <span class="mono-tag" id="agentPhaseTag">IDLE</span>
+            <span class="muted-note" id="agentUsageTag">Free AI ready (0 keys needed)</span>
+          </div>
+          <div class="voice-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btnWebMic" data-i18n="webMicBtn">تحدث (مايك)</button>
+            <button type="button" class="btn btn-sm btn-danger-outline" id="btnAgentStop" data-i18n="stopAgentBtn">وقف</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnAgentClear" data-i18n="clearChatBtn">مسح</button>
+          </div>
+        </div>
+
+        <div class="plan-card hidden" id="agentPlanCard">
+          <strong data-i18n="planTitle">خطة التنفيذ المقترحة:</strong>
+          <ol id="agentPlanSteps"></ol>
+          <div class="plan-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btnApprovePlan" data-i18n="approvePlanBtn">موافق / ابدأ</button>
+            <button type="button" class="btn btn-sm btn-danger-outline" id="btnRejectPlan" data-i18n="rejectPlanBtn">إلغاء</button>
+          </div>
+        </div>
+
+        <div class="chat-feed" id="agentChatFeed" aria-live="polite">
+          <div class="state-box" data-i18n="voiceEmptyHint">اسألني بالعربي المصري عن الشاشة الحالية (مثل: شايف الخطوة دي نعمل فيها إيه؟) أو اطلب تنفيذ مهمة (مثل: افتح إنستجرام وابحث عن كذا).</div>
+        </div>
+
+        <form class="inline-form" id="agentChatForm">
+          <label for="agentChatInput" class="sr-only">Voice or text prompt</label>
+          <input type="text" id="agentChatInput" class="input" data-i18n-placeholder="voiceInputPlaceholder" placeholder="اكتب أو اضغط المايك وتكلم بالمصري..." />
+          <button type="submit" class="btn btn-primary btn-sm" id="btnAgentSend" data-i18n="sendText">إرسال</button>
+        </form>
+      </div>
+
       <!-- TAB: APPS -->
-      <div class="tab-panel active" id="panel-apps" role="tabpanel">
+      <div class="tab-panel" id="panel-apps" role="tabpanel">
         <div class="panel-header">
           <label for="appSearch" class="sr-only">Search apps</label>
           <input type="search" id="appSearch" class="input" data-i18n-placeholder="searchAppsPlaceholder" placeholder="ابحث عن تطبيق لفتحه..." />

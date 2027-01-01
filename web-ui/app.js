@@ -19,7 +19,17 @@
       emptyDesc: "انسخ رابط IP:Port أو رابط النفق مع رمز الدخول، ثم اضغط اتصال بجهاز للتحكم المباشر من المتصفح أو ربط أي وكيل AI.",
       connectNow: "إدخال بيانات الجهاز الآن",
       sendText: "إرسال",
+      tabVoice: "المساعد الصوتي",
       tabApps: "التطبيقات",
+      loadingStream: "جاري تحميل البث المباشر...",
+      webMicBtn: "تحدث (مايك)",
+      stopAgentBtn: "وقف",
+      clearChatBtn: "مسح",
+      planTitle: "خطة التنفيذ المقترحة:",
+      approvePlanBtn: "موافق / ابدأ",
+      rejectPlanBtn: "إلغاء",
+      voiceEmptyHint: "اسألني بالعربي المصري عن الشاشة الحالية (مثل: شايف الخطوة دي نعمل فيها إيه؟) أو اطلب تنفيذ مهمة (مثل: افتح إنستجرام وابحث عن كذا).",
+      voiceInputPlaceholder: "اكتب أو اضغط المايك وتكلم بالمصري...",
       tabSettings: "الإعدادات",
       tabUiTree: "شجرة الواجهة",
       tabShell: "الطرفية Shell",
@@ -65,7 +75,17 @@
       emptyDesc: "Copy your LAN IP:Port or Tunnel URL with the Access Token, then connect to mirror and control your device or wire any AI agent.",
       connectNow: "Enter Device Details",
       sendText: "Send",
+      tabVoice: "Voice Assistant",
       tabApps: "Apps",
+      loadingStream: "Loading live screen...",
+      webMicBtn: "Speak (Mic)",
+      stopAgentBtn: "Stop",
+      clearChatBtn: "Clear",
+      planTitle: "Proposed Execution Plan:",
+      approvePlanBtn: "Approve & Run",
+      rejectPlanBtn: "Cancel",
+      voiceEmptyHint: "Ask in Egyptian Arabic or English about the current screen, or request an action (e.g. Open Instagram and search for ...).",
+      voiceInputPlaceholder: "Type or press Mic and speak...",
       tabSettings: "Settings",
       tabUiTree: "UI Tree",
       tabShell: "Shell",
@@ -109,7 +129,10 @@
     isPausedByUser: false,
     showOverlay: false,
     renderingFrame: false,
+    firstFrameReceived: false,
     reconnectAttempts: 0,
+    agentTimer: null,
+    speechRec: null,
     screenW: 1080,
     screenH: 2400,
     uiElements: [],
@@ -247,10 +270,13 @@
     localStorage.setItem("db_token", cleanToken);
 
     updateConnectionUi(true, info);
+    state.firstFrameReceived = false;
+    $("streamLoader").classList.remove("hidden");
     openScreenWebSocket();
     loadApps();
     loadRecordings();
     loadFiles("/sdcard");
+    pollAgentStatus();
 
     clearInterval(state.infoTimer);
     state.infoTimer = setInterval(async () => {
@@ -260,10 +286,16 @@
         updateConnectionUi(true, fresh);
       } catch (_) {}
     }, 6000);
+
+    clearInterval(state.agentTimer);
+    state.agentTimer = setInterval(() => {
+      if (state.connected) pollAgentStatus();
+    }, 2000);
   }
 
   function disconnect() {
     clearInterval(state.infoTimer);
+    clearInterval(state.agentTimer);
     if (state.ws) {
       try { state.ws.close(); } catch (_) {}
       state.ws = null;
@@ -343,6 +375,10 @@
           });
         }
 
+        if (!state.firstFrameReceived) {
+          state.firstFrameReceived = true;
+          $("streamLoader").classList.add("hidden");
+        }
         state.frameCount++;
         const now = Date.now();
         if (now - state.lastFpsTick >= 1000) {
@@ -378,6 +414,8 @@
       canvas.height = bmp.height;
       canvas.getContext("2d").drawImage(bmp, 0, 0);
       bmp.close();
+      state.firstFrameReceived = true;
+      $("streamLoader").classList.add("hidden");
     } catch (_) {}
   }
 
@@ -738,6 +776,85 @@ curl -H "Authorization: Bearer ${tok}" "${url}/api/screenshot" -o screen.jpg`;
     return window.location.port === "8765" || window.location.hostname.endsWith(".trycloudflare.com");
   }
 
+  async function pollAgentStatus() {
+    if (!state.connected) return;
+    try {
+      const data = await api("/api/agent/status");
+      $("agentPhaseTag").textContent = data.phase || "IDLE";
+      if (data.usage?.summary) $("agentUsageTag").textContent = data.usage.summary;
+      if (typeof data.isPausedByUser === "boolean" && data.isPausedByUser !== state.isPausedByUser) {
+        state.isPausedByUser = data.isPausedByUser;
+        updateDynamicLabels();
+      }
+      const plan = data.pendingPlan || [];
+      const planCard = $("agentPlanCard");
+      if (data.phase === "AWAITING_PLAN_APPROVAL" && plan.length) {
+        $("agentPlanSteps").innerHTML = plan.map((s) => `<li>${escapeHtml(s)}</li>`).join("");
+        planCard.classList.remove("hidden");
+      } else {
+        planCard.classList.add("hidden");
+      }
+
+      const hist = data.history || [];
+      const feed = $("agentChatFeed");
+      if (hist.length) {
+        const rendered = hist.map((m) => `<div class="chat-msg ${m.role === "user" ? "user" : "assistant"}">${escapeHtml(m.text)}</div>`).join("");
+        if (feed._lastHtml !== rendered) {
+          feed._lastHtml = rendered;
+          feed.innerHTML = rendered;
+          feed.scrollTop = feed.scrollHeight;
+        }
+      }
+    } catch (_) {}
+  }
+
+  function startWebMic() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast("Browser speech recognition unavailable; type your message or use the phone Mic button");
+      return;
+    }
+    if (!state.connected) {
+      showToast("Connect to a device first");
+      return;
+    }
+    if (state.speechRec) {
+      try { state.speechRec.stop(); } catch (_) {}
+    }
+    const rec = new SpeechRec();
+    rec.lang = state.lang === "ar" ? "ar-EG" : "en-US";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    state.speechRec = rec;
+    $("btnWebMic").textContent = "...";
+
+    rec.onresult = async (ev) => {
+      const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
+      if (spoken) {
+        await sendAgentMessage(spoken);
+      }
+    };
+    rec.onerror = (ev) => showToast(`Mic: ${ev.error}`);
+    rec.onend = () => {
+      $("btnWebMic").textContent = I18N[state.lang].webMicBtn;
+    };
+    rec.start();
+  }
+
+  async function sendAgentMessage(message) {
+    if (!state.connected || !message.trim()) return;
+    try {
+      await api("/api/agent/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: message.trim(), speakReply: true })
+      });
+      setTimeout(pollAgentStatus, 400);
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
   function bindEvents() {
     $("btnLang").addEventListener("click", () => {
       state.lang = state.lang === "ar" ? "en" : "ar";
@@ -975,6 +1092,39 @@ curl -H "Authorization: Bearer ${tok}" "${url}/api/screenshot" -o screen.jpg`;
         showToast(e.message);
       }
       ev.target.value = "";
+    });
+
+    // Voice & Smart Agent Controls
+    $("btnWebMic").addEventListener("click", startWebMic);
+    $("btnAgentStop").addEventListener("click", async () => {
+      if (!state.connected) return;
+      await api("/api/agent/stop", { method: "POST" }).catch(() => {});
+      pollAgentStatus();
+      showToast("Stopped");
+    });
+    $("btnAgentClear").addEventListener("click", async () => {
+      if (!state.connected) return;
+      await api("/api/agent/clear", { method: "POST" }).catch(() => {});
+      $("agentChatFeed")._lastHtml = "";
+      $("agentChatFeed").innerHTML = `<div class="state-box">${escapeHtml(I18N[state.lang].voiceEmptyHint)}</div>`;
+    });
+    $("btnApprovePlan").addEventListener("click", async () => {
+      if (!state.connected) return;
+      await api("/api/agent/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved: true }) });
+      pollAgentStatus();
+    });
+    $("btnRejectPlan").addEventListener("click", async () => {
+      if (!state.connected) return;
+      await api("/api/agent/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved: false }) });
+      pollAgentStatus();
+    });
+    $("agentChatForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const inp = $("agentChatInput");
+      const val = inp.value.trim();
+      if (!val) return;
+      inp.value = "";
+      await sendAgentMessage(val);
     });
 
     // AI & Logs

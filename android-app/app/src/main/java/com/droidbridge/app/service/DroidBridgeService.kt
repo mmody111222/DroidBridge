@@ -13,15 +13,20 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.droidbridge.app.MainActivity
+import com.droidbridge.app.ai.AgentOrchestrator
+import com.droidbridge.app.ai.FreeModelRouter
 import com.droidbridge.app.core.BridgeState
 import com.droidbridge.app.core.ScreenCaptureManager
 import com.droidbridge.app.core.SystemController
 import com.droidbridge.app.core.TunnelManager
 import com.droidbridge.app.server.DroidHttpServer
+import com.droidbridge.app.voice.VoiceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 class DroidBridgeService : Service() {
 
@@ -29,11 +34,14 @@ class DroidBridgeService : Service() {
         const val ACTION_START = "com.droidbridge.app.START"
         const val ACTION_STOP = "com.droidbridge.app.STOP"
         const val ACTION_TOGGLE_TUNNEL = "com.droidbridge.app.TOGGLE_TUNNEL"
+        const val ACTION_VOICE_LISTEN = "com.droidbridge.app.VOICE_LISTEN"
+        const val ACTION_AGENT_STOP = "com.droidbridge.app.AGENT_STOP"
+        const val ACTION_REFRESH_OVERLAYS = "com.droidbridge.app.REFRESH_OVERLAYS"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_ENABLE_TUNNEL = "enable_tunnel"
 
-        private const val CHANNEL_ID = "droidbridge_server_channel"
+        private const val CHANNEL_ID = "androdive_server_channel"
         private const val NOTIFICATION_ID = 4401
 
         @Volatile
@@ -44,6 +52,11 @@ class DroidBridgeService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var systemController: SystemController
     private lateinit var screenCapture: ScreenCaptureManager
+    private lateinit var modelRouter: FreeModelRouter
+    lateinit var voiceManager: VoiceManager
+        private set
+    lateinit var agentOrchestrator: AgentOrchestrator
+        private set
     private lateinit var httpServer: DroidHttpServer
     private lateinit var tunnelManager: TunnelManager
     private var wakeLock: PowerManager.WakeLock? = null
@@ -54,9 +67,57 @@ class DroidBridgeService : Service() {
         BridgeState.init(this)
         systemController = SystemController(this)
         screenCapture = ScreenCaptureManager(this)
-        httpServer = DroidHttpServer(this, systemController, screenCapture)
+        modelRouter = FreeModelRouter(this)
+        voiceManager = VoiceManager(this) { spoken ->
+            agentOrchestrator.submitUserMessage(serviceScope, spoken, speakReply = BridgeState.state.value.voiceAutoSpeak)
+        }.also { it.init() }
+        agentOrchestrator = AgentOrchestrator(
+            context = this,
+            systemController = systemController,
+            screenCapture = screenCapture,
+            modelRouter = modelRouter,
+            onSpeak = { text -> voiceManager.speak(text) },
+            onStopSpeaking = { voiceManager.stopSpeaking() }
+        )
+        httpServer = DroidHttpServer(
+            context = this,
+            systemController = systemController,
+            screenCapture = screenCapture,
+            agentOrchestrator = agentOrchestrator,
+            voiceManager = voiceManager,
+            agentScope = serviceScope
+        )
         tunnelManager = TunnelManager(this)
         createNotificationChannel()
+
+        serviceScope.launch {
+            BridgeState.state.collectLatest { st ->
+                DroidAccessibilityService.instance?.floatingMic?.updatePhase(st.agentPhase)
+            }
+        }
+    }
+
+    fun triggerMicListen() {
+        voiceManager.startSingleTurnListen()
+    }
+
+    fun stopAgentAndVoice() {
+        voiceManager.stopListening()
+        agentOrchestrator.stopAll(announce = false)
+    }
+
+    fun submitTextToAgent(text: String, speakReply: Boolean = BridgeState.state.value.voiceAutoSpeak) {
+        agentOrchestrator.submitUserMessage(serviceScope, text, speakReply = speakReply)
+    }
+
+    fun approvePendingPlan(approved: Boolean) {
+        agentOrchestrator.approvePlan(serviceScope, approved, speakReply = BridgeState.state.value.voiceAutoSpeak)
+    }
+
+    fun refreshVoiceAndOverlays() {
+        val st = BridgeState.state.value
+        DroidAccessibilityService.instance?.floatingMic?.setVisible(st.floatingMicEnabled)
+        voiceManager.setWakeLoopEnabled(st.wakeWordEnabled && st.isRunning)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -65,6 +126,18 @@ class DroidBridgeService : Service() {
                 stopBridge()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_VOICE_LISTEN -> {
+                triggerMicListen()
+                return START_STICKY
+            }
+            ACTION_AGENT_STOP -> {
+                stopAgentAndVoice()
+                return START_STICKY
+            }
+            ACTION_REFRESH_OVERLAYS -> {
+                refreshVoiceAndOverlays()
+                return START_STICKY
             }
             ACTION_TOGGLE_TUNNEL -> {
                 val enable = intent.getBooleanExtra(EXTRA_ENABLE_TUNNEL, false)
@@ -139,7 +212,7 @@ class DroidBridgeService : Service() {
             if (st.tunnelEnabled) {
                 tunnelManager.start(serviceScope, st.port, st.customTunnelToken)
             }
-
+            refreshVoiceAndOverlays()
             updateNotification()
         } catch (e: Exception) {
             BridgeState.update { it.copy(isRunning = false, lastError = e.message ?: "Failed to start server") }
@@ -148,6 +221,8 @@ class DroidBridgeService : Service() {
     }
 
     private fun stopBridge() {
+        voiceManager.setWakeLoopEnabled(false)
+        agentOrchestrator.stopAll(announce = false)
         tunnelManager.stop()
         httpServer.stop()
         screenCapture.stopAll()
@@ -171,7 +246,7 @@ class DroidBridgeService : Service() {
     private fun acquireWakeLock() {
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DroidBridge::ServerLock").apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AndroDive::ServerLock").apply {
                 setReferenceCounted(false)
                 acquire(12 * 60 * 60 * 1000L)
             }
@@ -190,10 +265,10 @@ class DroidBridgeService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "DroidBridge Control Server",
+                "AndroDive Control Server",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Active remote control server status"
+                description = "Active remote & voice control server status"
             }
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(channel)
@@ -233,6 +308,7 @@ class DroidBridgeService : Service() {
 
     override fun onDestroy() {
         stopBridge()
+        voiceManager.release()
         serviceScope.cancel()
         if (instance === this) instance = null
         super.onDestroy()

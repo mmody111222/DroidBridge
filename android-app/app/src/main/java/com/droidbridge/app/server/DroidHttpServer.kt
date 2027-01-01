@@ -1,11 +1,14 @@
 package com.droidbridge.app.server
 
 import android.content.Context
+import com.droidbridge.app.ai.AgentOrchestrator
+import com.droidbridge.app.ai.AiProviderConfig
 import com.droidbridge.app.core.BridgeState
 import com.droidbridge.app.core.ScreenCaptureManager
 import com.droidbridge.app.core.SystemController
 import com.droidbridge.app.service.DroidAccessibilityService
 import com.droidbridge.app.service.DroidNotificationListener
+import com.droidbridge.app.voice.VoiceManager
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -56,7 +59,10 @@ import java.util.concurrent.ConcurrentHashMap
 class DroidHttpServer(
     private val context: Context,
     private val systemController: SystemController,
-    private val screenCapture: ScreenCaptureManager
+    private val screenCapture: ScreenCaptureManager,
+    private val agentOrchestrator: AgentOrchestrator,
+    private val voiceManager: VoiceManager,
+    private val agentScope: CoroutineScope
 ) {
     private var engine: ApplicationEngine? = null
     // Each WebSocket client owns a conflated Channel so Ktor send() is strictly serialized (fixes 0 fps!)
@@ -84,15 +90,16 @@ class DroidHttpServer(
 
             install(CORS) {
                 anyHost()
+                allowSameOrigin = true
+                allowNonSimpleContentTypes = true
+                allowCredentials = true
                 allowMethod(HttpMethod.Options)
                 allowMethod(HttpMethod.Get)
                 allowMethod(HttpMethod.Post)
                 allowMethod(HttpMethod.Put)
+                allowMethod(HttpMethod.Patch)
                 allowMethod(HttpMethod.Delete)
-                allowHeader(HttpHeaders.Authorization)
-                allowHeader(HttpHeaders.ContentType)
-                allowHeader("X-DroidBridge-Token")
-                allowHeader("Access-Control-Request-Private-Network")
+                allowHeaders { true }
                 exposeHeader("Content-Disposition")
             }
 
@@ -129,6 +136,81 @@ class DroidHttpServer(
                     val enabled = body.optBoolean("enabled", true)
                     BridgeState.setCursorEnabled(this@DroidHttpServer.context, enabled)
                     call.respondJson(JSONObject().put("ok", true).put("cursorEnabled", enabled))
+                }
+
+                // Stage 2: Voice & Smart Agent Endpoints
+                get("/api/agent/status") {
+                    if (!call.requireAuth()) return@get
+                    call.respondJson(agentOrchestrator.getStatusJson())
+                }
+
+                post("/api/agent/chat") {
+                    if (!call.requireAuth()) return@post
+                    val body = call.readJsonBody()
+                    val msg = body.optString("message", "").trim()
+                    val speak = body.optBoolean("speakReply", BridgeState.state.value.voiceAutoSpeak)
+                    val autoApprove = body.optBoolean("autoApprove", false)
+                    if (msg.isBlank()) {
+                        call.respondJson(JSONObject().put("ok", false).put("error", "Empty message"), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    agentOrchestrator.submitUserMessage(agentScope, msg, speakReply = speak, autoApprove = autoApprove)
+                    call.respondJson(JSONObject().put("ok", true).put("accepted", msg))
+                }
+
+                post("/api/agent/approve") {
+                    if (!call.requireAuth()) return@post
+                    val body = call.readJsonBody()
+                    val approved = body.optBoolean("approved", true)
+                    agentOrchestrator.approvePlan(agentScope, approved)
+                    call.respondJson(JSONObject().put("ok", true).put("approved", approved))
+                }
+
+                post("/api/agent/stop") {
+                    if (!call.requireAuth()) return@post
+                    voiceManager.stopListening()
+                    agentOrchestrator.stopAll(announce = false)
+                    call.respondJson(JSONObject().put("ok", true))
+                }
+
+                post("/api/agent/clear") {
+                    if (!call.requireAuth()) return@post
+                    agentOrchestrator.clearHistory()
+                    call.respondJson(JSONObject().put("ok", true))
+                }
+
+                get("/api/agent/config") {
+                    if (!call.requireAuth()) return@get
+                    call.respondJson(agentOrchestrator.modelRouter.getMaskedConfigJson())
+                }
+
+                post("/api/agent/config") {
+                    if (!call.requireAuth()) return@post
+                    val body = call.readJsonBody()
+                    val cur = agentOrchestrator.modelRouter.loadConfig()
+                    val next = AiProviderConfig(
+                        geminiKey = if (body.has("geminiKey")) body.optString("geminiKey") else cur.geminiKey,
+                        groqKey = if (body.has("groqKey")) body.optString("groqKey") else cur.groqKey,
+                        openRouterKey = if (body.has("openRouterKey")) body.optString("openRouterKey") else cur.openRouterKey,
+                        customBaseUrl = if (body.has("customBaseUrl")) body.optString("customBaseUrl") else cur.customBaseUrl,
+                        customApiKey = if (body.has("customApiKey")) body.optString("customApiKey") else cur.customApiKey,
+                        customModel = if (body.has("customModel")) body.optString("customModel") else cur.customModel
+                    )
+                    agentOrchestrator.modelRouter.saveConfig(next)
+                    call.respondJson(JSONObject().put("ok", true).put("config", agentOrchestrator.modelRouter.getMaskedConfigJson()))
+                }
+
+                post("/api/voice/listen") {
+                    if (!call.requireAuth()) return@post
+                    voiceManager.startSingleTurnListen()
+                    call.respondJson(JSONObject().put("ok", true))
+                }
+
+                post("/api/voice/speak") {
+                    if (!call.requireAuth()) return@post
+                    val body = call.readJsonBody()
+                    voiceManager.speak(body.optString("text", ""))
+                    call.respondJson(JSONObject().put("ok", true))
                 }
 
                 // Embedded static Web Controller (works offline on LAN!)
@@ -521,7 +603,11 @@ class DroidHttpServer(
                                         .toString()
                                 )
                             )
-                            screenCapture.getLatestJpegFrame()?.let { frameChannel.trySend(it) }
+                            val initialFrame = screenCapture.getLatestJpegFrame()
+                                ?: DroidAccessibilityService.instance?.takeAccessibilityScreenshot(65, 0.55f)
+                            if (initialFrame != null) {
+                                frameChannel.trySend(initialFrame)
+                            }
                             for (jpeg in frameChannel) {
                                 send(Frame.Binary(true, jpeg))
                             }
@@ -622,7 +708,8 @@ class DroidHttpServer(
         val bearer = if (authHeader?.startsWith("Bearer ", ignoreCase = true) == true) {
             authHeader.substring(7).trim()
         } else null
-        val custom = request.header("X-DroidBridge-Token")?.trim()
+        val custom = request.header("X-AndroDive-Token")?.trim()
+            ?: request.header("X-DroidBridge-Token")?.trim()
         val query = request.queryParameters["token"]?.trim()
 
         val provided = bearer ?: custom ?: query

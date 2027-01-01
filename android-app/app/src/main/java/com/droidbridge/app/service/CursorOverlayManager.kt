@@ -262,8 +262,8 @@ class CursorOverlayManager(private val context: Context) {
                 canvas.drawCircle(rippleX, rippleY, radius, rippleRingPaint)
             }
 
-            // Draw crisp vector mouse arrow anchored at exact tip (cursorX, cursorY)
-            val s = 1.0f * density
+            // Draw crisp high-contrast vector mouse arrow anchored at exact tip (cursorX, cursorY)
+            val s = 1.35f * density
             pointerPath.reset()
             pointerPath.moveTo(cursorX, cursorY)
             pointerPath.lineTo(cursorX, cursorY + 24f * s)

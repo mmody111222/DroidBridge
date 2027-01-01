@@ -45,11 +45,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,6 +92,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.droidbridge.app.ai.AiProviderConfig
+import com.droidbridge.app.ai.FreeModelRouter
 import com.droidbridge.app.core.BridgeState
 import com.droidbridge.app.core.NetworkUtils
 import com.droidbridge.app.service.DroidAccessibilityService
@@ -116,6 +120,16 @@ class MainActivity : ComponentActivity() {
         } else {
             Toast.makeText(this, "Screen mirror skipped — running in Control-Only mode", Toast.LENGTH_SHORT).show()
             startBridgeService(0, null)
+        }
+    }
+
+    private val micPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            triggerVoiceListen()
+        } else {
+            Toast.makeText(this, "Microphone permission is needed for voice control", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -147,7 +161,11 @@ class MainActivity : ComponentActivity() {
                     AndroDiveHomeScreen(
                         onStartClicked = { requestScreenCaptureAndStart() },
                         onStopClicked = { stopBridgeService() },
+                        onMicClicked = { requestMicAndListen() },
+                        onStopAgent = { stopAgent() },
+                        onApprovePlan = { ok -> DroidBridgeService.instance?.approvePendingPlan(ok) },
                         onToggleTunnel = { enabled -> toggleTunnel(enabled) },
+                        onRefreshVoiceSettings = { refreshVoiceSettings() },
                         onOpenAccessibility = { openAccessibilitySettings() },
                         onOpenBatteryOpt = { requestIgnoreBatteryOptimizations() },
                         onOpenAllFiles = { openAllFilesAccess() },
@@ -168,6 +186,42 @@ class MainActivity : ComponentActivity() {
                 notificationAccessEnabled = DroidNotificationListener.instance != null,
                 batteryOptimizationIgnored = pm.isIgnoringBatteryOptimizations(packageName)
             )
+        }
+    }
+
+    private fun requestMicAndListen() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (!BridgeState.state.value.isRunning) {
+            startBridgeService(0, null)
+        }
+        triggerVoiceListen()
+    }
+
+    private fun triggerVoiceListen() {
+        val intent = Intent(this, DroidBridgeService::class.java).apply {
+            action = DroidBridgeService.ACTION_VOICE_LISTEN
+        }
+        startService(intent)
+    }
+
+    private fun stopAgent() {
+        val intent = Intent(this, DroidBridgeService::class.java).apply {
+            action = DroidBridgeService.ACTION_AGENT_STOP
+        }
+        startService(intent)
+    }
+
+    private fun refreshVoiceSettings() {
+        if (BridgeState.state.value.isRunning) {
+            val intent = Intent(this, DroidBridgeService::class.java).apply {
+                action = DroidBridgeService.ACTION_REFRESH_OVERLAYS
+            }
+            startService(intent)
+        } else {
+            DroidAccessibilityService.instance?.floatingMic?.setVisible(BridgeState.state.value.floatingMicEnabled)
         }
     }
 
@@ -243,7 +297,11 @@ class MainActivity : ComponentActivity() {
 private fun AndroDiveHomeScreen(
     onStartClicked: () -> Unit,
     onStopClicked: () -> Unit,
+    onMicClicked: () -> Unit,
+    onStopAgent: () -> Unit,
+    onApprovePlan: (Boolean) -> Unit,
     onToggleTunnel: (Boolean) -> Unit,
+    onRefreshVoiceSettings: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenBatteryOpt: () -> Unit,
     onOpenAllFiles: () -> Unit,
@@ -255,13 +313,17 @@ private fun AndroDiveHomeScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showAiKeysDialog by remember { mutableStateOf(false) }
     var showLogsDialog by remember { mutableStateOf(false) }
     var showPermissionsDialog by remember { mutableStateOf(false) }
 
     val lanUrl = "http://${state.lanIp}:${state.port}"
     val tailscaleUrl = state.tailscaleIp?.let { "http://$it:${state.port}" }
-    val primaryUrl = state.tunnelUrl ?: lanUrl
+    val fixedOrQuickTunnel = state.tunnelUrl ?: state.customTunnelUrl.takeIf { state.tunnelEnabled && it.startsWith("http") }
+    val primaryUrl = fixedOrQuickTunnel ?: lanUrl
     val webAutoUrl = "$primaryUrl/?token=${state.token}"
+
+    val isAgentBusy = state.agentPhase == "EXECUTING" || state.agentPhase == "THINKING" || state.agentPhase == "SPEAKING"
 
     Column(
         modifier = Modifier
@@ -270,7 +332,7 @@ private fun AndroDiveHomeScreen(
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Minimal Premium Top Bar
         Row(
@@ -323,8 +385,12 @@ private fun AndroDiveHomeScreen(
                         containerColor = SurfaceCard
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Settings (Port, Cursor, Voice)", color = TextPrimary) },
+                            text = { Text("Settings (Cursor, Voice, Tunnel)", color = TextPrimary) },
                             onClick = { menuExpanded = false; showSettingsDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Free AI Providers (Optional Keys)", color = TextPrimary) },
+                            onClick = { menuExpanded = false; showAiKeysDialog = true }
                         )
                         DropdownMenuItem(
                             text = { Text("Activity Log (${state.logs.size})", color = TextPrimary) },
@@ -339,7 +405,7 @@ private fun AndroDiveHomeScreen(
             }
         }
 
-        // User-Touch Pause Banner (when user interrupts automation)
+        // User-Touch Pause Banner
         if (state.isPausedByUser) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -356,7 +422,7 @@ private fun AndroDiveHomeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Control Paused", color = WarnAmber, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("You touched the screen. Resume when ready.", color = TextPrimary, fontSize = 12.sp)
+                        Text("Touched screen — say 'كمل' or tap Resume.", color = TextPrimary, fontSize = 12.sp)
                     }
                     Button(
                         onClick = { BridgeState.setPausedByUser(false, "Resumed from app") },
@@ -366,6 +432,36 @@ private fun AndroDiveHomeScreen(
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Resume", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Plan Approval Card (for long multi-step voice tasks)
+        if (state.agentPhase == "AWAITING_PLAN_APPROVAL" && state.pendingPlan.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+                border = BorderStroke(1.dp, AccentEmerald),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Proposed Plan", color = AccentEmerald, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    state.pendingPlan.forEachIndexed { i, step ->
+                        Text("${i + 1}. $step", color = TextPrimary, fontSize = 13.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { onApprovePlan(true) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgCanvas),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("Approve / ابدأ", fontWeight = FontWeight.Bold) }
+                        OutlinedButton(
+                            onClick = { onApprovePlan(false) },
+                            border = BorderStroke(1.dp, DangerRed),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("Cancel", color = DangerRed) }
                     }
                 }
             }
@@ -381,64 +477,126 @@ private fun AndroDiveHomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 22.dp),
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Clean Power Button with subtle outer ring
-                Box(
-                    modifier = Modifier
-                        .size(124.dp)
-                        .clip(CircleShape)
-                        .border(
-                            width = 2.dp,
-                            color = (if (state.isRunning) DangerRed else AccentEmerald).copy(alpha = 0.35f),
-                            shape = CircleShape
-                        )
-                        .padding(8.dp)
-                        .clip(CircleShape)
-                        .background(if (state.isRunning) DangerRed else AccentEmerald)
-                        .clickable {
-                            if (state.isRunning) onStopClicked() else onStartClicked()
-                        },
-                    contentAlignment = Alignment.Center
+                // Start/Stop + Voice Mic Action Row
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.PowerSettingsNew,
-                            contentDescription = if (state.isRunning) "Stop AndroDive" else "Start AndroDive",
-                            tint = BgCanvas,
-                            modifier = Modifier.size(38.dp)
-                        )
-                        Text(
-                            text = if (state.isRunning) "STOP" else "START",
-                            color = BgCanvas,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp,
-                            letterSpacing = 1.sp
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(116.dp)
+                            .clip(CircleShape)
+                            .border(
+                                width = 2.dp,
+                                color = (if (state.isRunning) DangerRed else AccentEmerald).copy(alpha = 0.35f),
+                                shape = CircleShape
+                            )
+                            .padding(7.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isRunning) DangerRed else AccentEmerald)
+                            .clickable {
+                                if (state.isRunning) onStopClicked() else onStartClicked()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.PowerSettingsNew,
+                                contentDescription = if (state.isRunning) "Stop AndroDive" else "Start AndroDive",
+                                tint = BgCanvas,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = if (state.isRunning) "STOP" else "START",
+                                color = BgCanvas,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                    }
+
+                    // Voice Mic / Stop Assistant Button
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isAgentBusy -> DangerRed
+                                    state.agentPhase == "LISTENING" -> WarnAmber
+                                    else -> SurfaceInset
+                                }
+                            )
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isAgentBusy) DangerRed else AccentEmerald,
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                if (isAgentBusy) onStopAgent() else onMicClicked()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = if (isAgentBusy) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isAgentBusy) "Stop Assistant" else "Voice Control",
+                                tint = if (isAgentBusy || state.agentPhase == "LISTENING") BgCanvas else AccentEmerald,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = when {
+                                    isAgentBusy -> "STOP"
+                                    state.agentPhase == "LISTENING" -> "HEAR"
+                                    else -> "VOICE"
+                                },
+                                color = if (isAgentBusy || state.agentPhase == "LISTENING") BgCanvas else TextPrimary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
-                if (state.lastError != null) {
+                if (state.agentStatusText.isNotBlank()) {
                     Text(
-                        text = state.lastError ?: "",
-                        color = DangerRed,
-                        fontSize = 12.sp
+                        text = state.agentStatusText,
+                        color = if (state.agentPhase == "LISTENING") WarnAmber else TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Clean Connection Fields
+                if (state.lastUsageSummary.isNotBlank()) {
+                    Text(
+                        text = state.lastUsageSummary,
+                        color = TextMuted.copy(alpha = 0.8f),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                if (state.lastError != null) {
+                    Text(text = state.lastError ?: "", color = DangerRed, fontSize = 12.sp)
+                }
+
+                // Connection Rows
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    if (state.tunnelUrl != null) {
+                    if (fixedOrQuickTunnel != null) {
                         ConnectionRow(
                             label = "PUBLIC TUNNEL",
-                            value = state.tunnelUrl!!,
+                            value = fixedOrQuickTunnel,
                             highlight = true,
-                            onCopy = { copyText(context, state.tunnelUrl!!) }
+                            onCopy = { copyText(context, fixedOrQuickTunnel) }
                         )
                     }
                     ConnectionRow(
@@ -512,7 +670,7 @@ private fun AndroDiveHomeScreen(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = state.tunnelStatus,
-                        color = if (state.tunnelUrl != null) AccentEmerald else TextMuted,
+                        color = if (fixedOrQuickTunnel != null) AccentEmerald else TextMuted,
                         fontSize = 12.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -527,7 +685,7 @@ private fun AndroDiveHomeScreen(
             }
         }
 
-        // Compact Smart Permissions Card (expands prompt only if Accessibility is OFF)
+        // Compact Permissions Strip
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -561,9 +719,9 @@ private fun AndroDiveHomeScreen(
                     )
                     Text(
                         text = if (state.accessibilityEnabled) {
-                            "Cursor: ${if (state.cursorEnabled) "ON" else "OFF"} • Tap to manage permissions"
+                            "Cursor: ${if (state.cursorEnabled) "ON" else "OFF"} • Wake: ${if (state.wakeWordEnabled) state.wakeWordPhrase else "OFF"}"
                         } else {
-                            "Required for touch, cursor, UI tree & app control"
+                            "Required for touch, cursor, UI tree & voice actions"
                         },
                         color = TextMuted,
                         fontSize = 12.sp
@@ -610,11 +768,14 @@ private fun AndroDiveHomeScreen(
         )
     }
 
-    // Settings Modal (moved cleanly under 3-dot menu)
+    // Settings Modal (Cursor, Optional Voice Wake Word, Floating Mic, Fixed Tunnel Domain)
     if (showSettingsDialog) {
         var portText by remember { mutableStateOf(state.port.toString()) }
         var tunnelTok by remember { mutableStateOf(state.customTunnelToken) }
+        var tunnelPublicUrl by remember { mutableStateOf(state.customTunnelUrl) }
         var cursorOn by remember { mutableStateOf(state.cursorEnabled) }
+        var floatingMicOn by remember { mutableStateOf(state.floatingMicEnabled) }
+        var voiceSpeak by remember { mutableStateOf(state.voiceAutoSpeak) }
         var wakeOn by remember { mutableStateOf(state.wakeWordEnabled) }
         var wakePhrase by remember { mutableStateOf(state.wakeWordPhrase) }
 
@@ -627,52 +788,20 @@ private fun AndroDiveHomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Visual Mouse Cursor", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("Animated pointer & tap pulse on screen", color = TextMuted, fontSize = 11.sp)
-                        }
-                        Switch(
-                            checked = cursorOn,
-                            onCheckedChange = { cursorOn = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = BgCanvas, checkedTrackColor = AccentEmerald)
-                        )
-                    }
+                    SettingsSwitchRow("Visual Mouse Cursor", "Animated pointer & pulse on touch", cursorOn) { cursorOn = it }
+                    SettingsSwitchRow("Floating Mic / STOP Pill", "Tap from any screen to talk or stop", floatingMicOn) { floatingMicOn = it }
+                    SettingsSwitchRow("Speak Arabic Replies (TTS)", "Read assistant answers aloud", voiceSpeak) { voiceSpeak = it }
 
                     HorizontalDivider(color = BorderSubtle)
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Voice Wake Word (Optional)", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("Customize trigger phrase (Stage 2 Voice)", color = TextMuted, fontSize = 11.sp)
-                        }
-                        Switch(
-                            checked = wakeOn,
-                            onCheckedChange = { wakeOn = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = BgCanvas, checkedTrackColor = AccentEmerald)
-                        )
-                    }
-
+                    SettingsSwitchRow("Wake Phrase (Optional)", "Hands-free trigger from any screen", wakeOn) { wakeOn = it }
                     if (wakeOn) {
                         OutlinedTextField(
                             value = wakePhrase,
                             onValueChange = { wakePhrase = it },
-                            label = { Text("Wake Phrase (e.g. يا أندرو)") },
+                            label = { Text("Custom Wake Phrase (يا ....)") },
                             singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentEmerald,
-                                unfocusedBorderColor = BorderSubtle,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary
-                            )
+                            colors = fieldColors()
                         )
                     }
 
@@ -684,36 +813,35 @@ private fun AndroDiveHomeScreen(
                         label = { Text("Server Port (default 8765)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentEmerald,
-                            unfocusedBorderColor = BorderSubtle,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
-                        )
+                        colors = fieldColors()
                     )
-
                     OutlinedTextField(
                         value = tunnelTok,
                         onValueChange = { tunnelTok = it },
-                        label = { Text("Cloudflare Named Tunnel Token (Optional)") },
-                        placeholder = { Text("Leave blank for free quick tunnel") },
+                        label = { Text("Cloudflare Named Tunnel Token (Fixed URL)") },
+                        placeholder = { Text("Optional — leave blank for quick tunnel") },
                         singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentEmerald,
-                            unfocusedBorderColor = BorderSubtle,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
-                        )
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = tunnelPublicUrl,
+                        onValueChange = { tunnelPublicUrl = it },
+                        label = { Text("Fixed Tunnel URL (e.g. https://phone.domain.com)") },
+                        placeholder = { Text("Optional hostname for Named Tunnel") },
+                        singleLine = true,
+                        colors = fieldColors()
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val p = portText.toIntOrNull() ?: 8765
-                    BridgeState.setPort(context, p)
-                    BridgeState.setCustomTunnelToken(context, tunnelTok)
+                    BridgeState.setPort(context, portText.toIntOrNull() ?: 8765)
+                    BridgeState.setCustomTunnelConfig(context, tunnelTok, tunnelPublicUrl)
                     BridgeState.setCursorEnabled(context, cursorOn)
+                    BridgeState.setFloatingMicEnabled(context, floatingMicOn)
+                    BridgeState.setVoiceAutoSpeak(context, voiceSpeak)
                     BridgeState.setWakeWordSettings(context, wakeOn, wakePhrase)
+                    onRefreshVoiceSettings()
                     showSettingsDialog = false
                 }) { Text("Save", color = AccentEmerald, fontWeight = FontWeight.Bold) }
             },
@@ -723,7 +851,60 @@ private fun AndroDiveHomeScreen(
         )
     }
 
-    // Activity Log Modal (moved cleanly under 3-dot menu!)
+    // Free AI Providers Dialog (Local Keys Only — Zero Payment!)
+    if (showAiKeysDialog) {
+        val router = remember { FreeModelRouter(context) }
+        val existing = remember { router.loadConfig() }
+        var geminiKey by remember { mutableStateOf(existing.geminiKey) }
+        var groqKey by remember { mutableStateOf(existing.groqKey) }
+        var openRouterKey by remember { mutableStateOf(existing.openRouterKey) }
+        var customUrl by remember { mutableStateOf(existing.customBaseUrl) }
+        var customModel by remember { mutableStateOf(existing.customModel) }
+
+        AlertDialog(
+            onDismissRequest = { showAiKeysDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text("Free AI Brain Providers", color = TextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Works free out of the box (Pollinations zero-key fallback). Add optional free keys below — stored ONLY on your phone with auto-failover on quota limits.",
+                        color = TextMuted,
+                        fontSize = 11.sp
+                    )
+                    OutlinedTextField(value = geminiKey, onValueChange = { geminiKey = it }, label = { Text("Google Gemini Free Key (Recommended)") }, singleLine = true, colors = fieldColors())
+                    OutlinedTextField(value = groqKey, onValueChange = { groqKey = it }, label = { Text("Groq Free Key (Ultra-fast)") }, singleLine = true, colors = fieldColors())
+                    OutlinedTextField(value = openRouterKey, onValueChange = { openRouterKey = it }, label = { Text("OpenRouter Free Key (:free models)") }, singleLine = true, colors = fieldColors())
+                    OutlinedTextField(value = customUrl, onValueChange = { customUrl = it }, label = { Text("Custom OpenAI/Ollama Base URL") }, singleLine = true, colors = fieldColors())
+                    OutlinedTextField(value = customModel, onValueChange = { customModel = it }, label = { Text("Custom Model Name") }, singleLine = true, colors = fieldColors())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    router.saveConfig(
+                        AiProviderConfig(
+                            geminiKey = geminiKey,
+                            groqKey = groqKey,
+                            openRouterKey = openRouterKey,
+                            customBaseUrl = customUrl,
+                            customApiKey = existing.customApiKey,
+                            customModel = customModel
+                        )
+                    )
+                    Toast.makeText(context, "Saved locally on device", Toast.LENGTH_SHORT).show()
+                    showAiKeysDialog = false
+                }) { Text("Save", color = AccentEmerald, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAiKeysDialog = false }) { Text("Cancel", color = TextMuted) }
+            }
+        )
+    }
+
+    // Activity Log Modal
     if (showLogsDialog) {
         AlertDialog(
             onDismissRequest = { showLogsDialog = false },
@@ -774,41 +955,13 @@ private fun AndroDiveHomeScreen(
             title = { Text("Device Permissions", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PermissionRow(
-                        title = "Accessibility Service",
-                        subtitle = "Touch, cursor, UI tree, apps & settings",
-                        granted = state.accessibilityEnabled,
-                        required = true,
-                        onClick = onOpenAccessibility
-                    )
-                    PermissionRow(
-                        title = "Screen Mirror & Record",
-                        subtitle = if (state.screenCaptureActive) "Active" else "Granted on START",
-                        granted = state.screenCaptureActive,
-                        required = false,
-                        onClick = { showPermissionsDialog = false; if (!state.isRunning) onStartClicked() }
-                    )
-                    PermissionRow(
-                        title = "Battery Exemption",
-                        subtitle = "Keep alive when screen locks",
-                        granted = state.batteryOptimizationIgnored,
-                        required = false,
-                        onClick = onOpenBatteryOpt
-                    )
-                    PermissionRow(
-                        title = "All Files Access",
-                        subtitle = "Optional: /sdcard file manager",
-                        granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager(),
-                        required = false,
-                        onClick = onOpenAllFiles
-                    )
-                    PermissionRow(
-                        title = "Notifications Reader",
-                        subtitle = "Optional: Read active notifications",
-                        granted = state.notificationAccessEnabled,
-                        required = false,
-                        onClick = onOpenNotifications
-                    )
+                    PermissionRow("Accessibility Service", "Touch, cursor, UI tree, apps & settings", state.accessibilityEnabled, true, onOpenAccessibility)
+                    PermissionRow("Screen Mirror & Record", if (state.screenCaptureActive) "Active" else "Granted on START", state.screenCaptureActive, false) {
+                        showPermissionsDialog = false; if (!state.isRunning) onStartClicked()
+                    }
+                    PermissionRow("Battery Exemption", "Keep alive when screen locks", state.batteryOptimizationIgnored, false, onOpenBatteryOpt)
+                    PermissionRow("All Files Access", "Optional: /sdcard file manager", Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager(), false, onOpenAllFiles)
+                    PermissionRow("Notifications Reader", "Optional: Read active notifications", state.notificationAccessEnabled, false, onOpenNotifications)
                 }
             },
             confirmButton = {
@@ -817,6 +970,33 @@ private fun AndroDiveHomeScreen(
         )
     }
 }
+
+@Composable
+private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = TextMuted, fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = BgCanvas, checkedTrackColor = AccentEmerald)
+        )
+    }
+}
+
+@Composable
+private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = AccentEmerald,
+    unfocusedBorderColor = BorderSubtle,
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary
+)
 
 @Composable
 private fun ConnectionRow(

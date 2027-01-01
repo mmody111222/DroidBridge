@@ -37,6 +37,8 @@ class DroidAccessibilityService : AccessibilityService() {
 
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
     private var cursorOverlay: CursorOverlayManager? = null
+    var floatingMic: FloatingMicOverlay? = null
+        private set
 
     @Volatile
     private var lastInjectedGestureMs: Long = 0L
@@ -45,6 +47,13 @@ class DroidAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         cursorOverlay = CursorOverlayManager(this).also { it.attach() }
+        floatingMic = FloatingMicOverlay(
+            context = this,
+            onMicTap = { DroidBridgeService.instance?.triggerMicListen() },
+            onStopTap = { DroidBridgeService.instance?.stopAgentAndVoice() }
+        ).also {
+            it.setVisible(BridgeState.state.value.floatingMicEnabled)
+        }
         BridgeState.update { it.copy(accessibilityEnabled = true) }
         BridgeState.log("System", "ACCESSIBILITY_CONNECTED", "Full control + visual cursor active")
     }
@@ -72,6 +81,8 @@ class DroidAccessibilityService : AccessibilityService() {
         super.onDestroy()
         cursorOverlay?.detach()
         cursorOverlay = null
+        floatingMic?.detach()
+        floatingMic = null
         if (instance === this) {
             instance = null
         }

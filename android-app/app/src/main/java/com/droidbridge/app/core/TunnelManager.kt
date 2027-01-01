@@ -157,8 +157,12 @@ class TunnelManager(private val context: Context) {
                         BridgeState.log("Tunnel", "ONLINE", url)
                     } else if (trimmed.contains("Registered tunnel connection", ignoreCase = true)) {
                         connected = true
+                        val fixedUrl = BridgeState.state.value.customTunnelUrl.takeIf { it.startsWith("http") }
                         BridgeState.update { st ->
-                            st.copy(tunnelStatus = if (st.tunnelUrl != null) "Online" else "Online (Named Tunnel)")
+                            st.copy(
+                                tunnelUrl = st.tunnelUrl ?: fixedUrl,
+                                tunnelStatus = if (st.tunnelUrl != null || fixedUrl != null) "Online" else "Online (Named Tunnel)"
+                            )
                         }
                     }
                 }
