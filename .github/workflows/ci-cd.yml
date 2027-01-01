@@ -49,8 +49,11 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses & install platform 35 + NDK
+        run: |
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 
       - name: Embed Web UI into Android assets
         run: |
@@ -67,7 +70,6 @@ jobs:
       - name: Build Android-native cloudflared (arm64-v8a) with Android NDK DNS
         continue-on-error: true
         run: |
-          sdkmanager "ndk;27.2.12479018"
           NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p android-app/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 https://github.com/cloudflare/cloudflared.git /tmp/cloudflared
