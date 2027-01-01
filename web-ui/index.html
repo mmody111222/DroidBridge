@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>DroidBridge | Android Remote &amp; AI Control Console</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="brand">
+      <svg class="brand-mark" width="28" height="28" viewBox="0 0 108 108" aria-hidden="true">
+        <rect x="28" y="20" width="52" height="68" rx="8" fill="#141920" stroke="#10B981" stroke-width="6"/>
+        <path d="M40,48 C46,41 62,41 68,48" fill="none" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+        <path d="M46,58 C50,53 58,53 62,58" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+        <circle cx="54" cy="68" r="4" fill="#10B981"/>
+      </svg>
+      <div>
+        <h1 class="brand-title">DroidBridge</h1>
+        <p class="brand-sub" id="statusSummary" data-i18n="disconnected">غير متصل بجهاز</p>
+      </div>
+    </div>
+
+    <nav class="topbar-actions" aria-label="Console actions">
+      <span class="conn-indicator" id="connPill" role="status" aria-live="polite">
+        <span class="conn-dot" id="connDot" aria-hidden="true"></span>
+        <span id="connLabel">OFFLINE</span>
+      </span>
+      <button type="button" class="btn btn-ghost" id="btnLang" aria-label="Switch language">EN</button>
+      <button type="button" class="btn btn-ghost" id="btnTheme" aria-label="Toggle theme">Light</button>
+      <button type="button" class="btn btn-secondary" id="btnConnectModal" data-i18n="connectBtn">اتصال بجهاز</button>
+      <a class="btn btn-primary" id="apkDownloadLink" href="https://github.com/mmody111222/DroidBridge/releases/latest" target="_blank" rel="noopener" data-i18n="downloadApk">تحميل APK</a>
+    </nav>
+  </header>
+
+  <main class="workspace" id="mainContent">
+    <!-- Left Stage: Live Phone Mirror + Direct Touch/Nav/Record Controls -->
+    <section class="stage-pane" aria-label="Live Android Screen">
+      <div class="stage-toolbar">
+        <div class="stage-meta">
+          <span class="mono-tag" id="deviceModelTag">No Device</span>
+          <span class="mono-tag" id="streamFpsTag">0 fps</span>
+          <span class="mono-tag" id="batteryTag">--%</span>
+        </div>
+        <div class="stage-controls">
+          <button type="button" class="btn btn-sm btn-ghost" id="btnPauseStream" data-i18n="pauseStream" disabled>إيقاف البث مؤقتاً</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnScreenshot" data-i18n="screenshot" disabled>لقطة شاشة</button>
+          <button type="button" class="btn btn-sm btn-danger-outline" id="btnRecordToggle" data-i18n="recordStart" disabled>تسجيل فيديو</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnOverlayToggle" data-i18n="uiOverlay" disabled>مربعات العناصر</button>
+        </div>
+      </div>
+
+      <div class="phone-stage" id="phoneStage">
+        <div class="stage-empty" id="stageEmpty">
+          <h2 data-i18n="emptyTitle">افتح تطبيق DroidBridge على الموبايل واضغط START</h2>
+          <p data-i18n="emptyDesc">انسخ رابط IP:Port أو رابط النفق مع رمز الدخول، ثم اضغط "اتصال بجهاز" للتحكم المباشر من المتصفح أو ربط Muse و Instinct.</p>
+          <button type="button" class="btn btn-primary" id="btnEmptyConnect" data-i18n="connectNow">إدخال بيانات الجهاز الآن</button>
+        </div>
+
+        <div class="screen-wrap hidden" id="screenWrap">
+          <canvas id="screenCanvas" width="360" height="780" tabindex="0" aria-label="Interactive Android Screen. Click to tap, drag to swipe, scroll to scroll."></canvas>
+          <canvas id="overlayCanvas" width="360" height="780" aria-hidden="true"></canvas>
+          <div class="touch-ripple hidden" id="touchRipple" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <!-- Hardware Navigation & Text Input Bar -->
+      <div class="control-dock">
+        <div class="nav-keys" role="group" aria-label="Android navigation keys">
+          <button type="button" class="key-btn" data-key="back" aria-label="Back" disabled>Back</button>
+          <button type="button" class="key-btn" data-key="home" aria-label="Home" disabled>Home</button>
+          <button type="button" class="key-btn" data-key="recents" aria-label="Recents" disabled>Recents</button>
+          <button type="button" class="key-btn" data-key="notifications" aria-label="Notifications" disabled>Notif</button>
+          <button type="button" class="key-btn" data-key="quick_settings" aria-label="Quick Settings" disabled>Quick</button>
+          <button type="button" class="key-btn" data-key="volume_down" aria-label="Volume Down" disabled>Vol -</button>
+          <button type="button" class="key-btn" data-key="volume_up" aria-label="Volume Up" disabled>Vol +</button>
+          <button type="button" class="key-btn" data-key="lock" aria-label="Lock Screen" disabled>Lock</button>
+        </div>
+
+        <form class="text-send-form" id="textSendForm">
+          <label for="remoteTextInput" class="sr-only">Text to type on Android</label>
+          <input type="text" id="remoteTextInput" class="input" placeholder="اكتب نصاً بالعربية أو الإنجليزية لإرساله للموبايل..." disabled />
+          <button type="submit" class="btn btn-primary btn-sm" id="btnSendText" data-i18n="sendText" disabled>إرسال</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnSendEnter" disabled>Enter</button>
+        </form>
+
+        <div class="stream-sliders">
+          <label class="slider-item">
+            <span>FPS: <strong id="fpsVal">12</strong></span>
+            <input type="range" id="fpsRange" min="2" max="25" value="12" disabled />
+          </label>
+          <label class="slider-item">
+            <span>Quality: <strong id="qualVal">65</strong>%</span>
+            <input type="range" id="qualRange" min="30" max="90" step="5" value="65" disabled />
+          </label>
+          <label class="slider-item">
+            <span>Scale: <strong id="scaleVal">55</strong>%</span>
+            <input type="range" id="scaleRange" min="30" max="100" step="5" value="55" disabled />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Pane: Tabbed Device Management, Termux Shell, Files, Recordings & AI MCP -->
+    <section class="tools-pane" aria-label="Device tools">
+      <div class="tabs" role="tablist" aria-label="Control modules">
+        <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="apps" data-i18n="tabApps">التطبيقات</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="settings" data-i18n="tabSettings">الإعدادات</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="uitree" data-i18n="tabUiTree">شجرة الواجهة</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="shell" data-i18n="tabShell">الطرفية Shell</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="files" data-i18n="tabFiles">الملفات</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="recordings" data-i18n="tabRecordings">التسجيلات</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="ai" data-i18n="tabAi">ربط AI / MCP</button>
+      </div>
+
+      <!-- TAB: APPS -->
+      <div class="tab-panel active" id="panel-apps" role="tabpanel">
+        <div class="panel-header">
+          <label for="appSearch" class="sr-only">Search apps</label>
+          <input type="search" id="appSearch" class="input" placeholder="ابحث عن تطبيق لفتحه..." />
+          <label class="checkbox-inline">
+            <input type="checkbox" id="chkSystemApps" />
+            <span data-i18n="showSystem">تطبيقات النظام</span>
+          </label>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnRefreshApps" data-i18n="refresh">تحديث</button>
+        </div>
+        <div class="list-container" id="appsList">
+          <div class="state-box" data-i18n="connectFirst">اتصل بالجهاز أولاً لعرض التطبيقات المثبتة.</div>
+        </div>
+      </div>
+
+      <!-- TAB: SETTINGS & INTENTS -->
+      <div class="tab-panel" id="panel-settings" role="tabpanel">
+        <div class="settings-grid" id="settingsButtons">
+          <button type="button" class="setting-tile" data-setting="main">Main Settings</button>
+          <button type="button" class="setting-tile" data-setting="wifi">Wi-Fi</button>
+          <button type="button" class="setting-tile" data-setting="bluetooth">Bluetooth</button>
+          <button type="button" class="setting-tile" data-setting="display">Display</button>
+          <button type="button" class="setting-tile" data-setting="sound">Sound</button>
+          <button type="button" class="setting-tile" data-setting="battery">Battery</button>
+          <button type="button" class="setting-tile" data-setting="apps">All Apps</button>
+          <button type="button" class="setting-tile" data-setting="accessibility">Accessibility</button>
+          <button type="button" class="setting-tile" data-setting="developer">Developer Options</button>
+          <button type="button" class="setting-tile" data-setting="storage">Storage</button>
+          <button type="button" class="setting-tile" data-setting="location">Location</button>
+          <button type="button" class="setting-tile" data-setting="vpn">VPN / Tailscale</button>
+          <button type="button" class="setting-tile" data-setting="language">Language</button>
+          <button type="button" class="setting-tile" data-setting="security">Security</button>
+        </div>
+
+        <div class="sub-card">
+          <h3 data-i18n="openUrlTitle">فتح رابط على الموبايل</h3>
+          <form class="inline-form" id="openUrlForm">
+            <label for="openUrlInput" class="sr-only">URL to open on Android</label>
+            <input type="url" id="openUrlInput" class="input" placeholder="https://example.com" required />
+            <button type="submit" class="btn btn-primary btn-sm" data-i18n="openBtn">فتح</button>
+          </form>
+        </div>
+
+        <div class="sub-card">
+          <h3 data-i18n="clipboardTitle">مزامنة الحافظة (Clipboard)</h3>
+          <div class="inline-form">
+            <label for="clipboardInput" class="sr-only">Clipboard text</label>
+            <input type="text" id="clipboardInput" class="input" placeholder="نص الحافظة..." />
+            <button type="button" class="btn btn-secondary btn-sm" id="btnGetClip" data-i18n="readClip">قراءة</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnSetClip" data-i18n="writeClip">نسخ للموبايل</button>
+          </div>
+        </div>
+
+        <div class="sub-card">
+          <div class="sub-card-head">
+            <h3 data-i18n="notifTitle">الإشعارات النشطة</h3>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnLoadNotifs" data-i18n="refresh">تحديث</button>
+          </div>
+          <div id="notifsList" class="compact-list">
+            <div class="state-box">اضغط تحديث لقراءة الإشعارات النشطة.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB: UI TREE -->
+      <div class="tab-panel" id="panel-uitree" role="tabpanel">
+        <div class="panel-header">
+          <label for="uiFilter" class="sr-only">Filter UI elements</label>
+          <input type="search" id="uiFilter" class="input" placeholder="فلتر العناصر بالنص أو ID..." />
+          <button type="button" class="btn btn-sm btn-primary" id="btnFetchTree" data-i18n="scanUi">فحص الشاشة</button>
+        </div>
+        <div class="list-container" id="uiTreeList">
+          <div class="state-box">اضغط "فحص الشاشة" لعرض كل الأزرار والنصوص القابلة للضغط مع إحداثياتها.</div>
+        </div>
+      </div>
+
+      <!-- TAB: SHELL (TERMUX-STYLE) -->
+      <div class="tab-panel" id="panel-shell" role="tabpanel">
+        <div class="quick-cmds">
+          <button type="button" class="chip-btn" data-cmd="uname -a && getprop ro.build.version.release">Device Info</button>
+          <button type="button" class="chip-btn" data-cmd="ip -4 addr show">IP Interfaces</button>
+          <button type="button" class="chip-btn" data-cmd="df -h">Storage</button>
+          <button type="button" class="chip-btn" data-cmd="ls -la /sdcard">List /sdcard</button>
+          <button type="button" class="chip-btn" data-cmd="pm list packages -3">User Packages</button>
+        </div>
+        <pre class="terminal-output" id="shellOutput" aria-live="polite">Ready. Connect to device and run a shell command.</pre>
+        <form class="inline-form" id="shellForm">
+          <label for="shellInput" class="sr-only">Shell command</label>
+          <input type="text" id="shellInput" class="input mono" placeholder="ls -la /sdcard" autocomplete="off" />
+          <button type="submit" class="btn btn-primary btn-sm" id="btnRunShell" data-i18n="runCmd">تنفيذ</button>
+        </form>
+      </div>
+
+      <!-- TAB: FILES -->
+      <div class="tab-panel" id="panel-files" role="tabpanel">
+        <div class="panel-header">
+          <button type="button" class="btn btn-sm btn-ghost" id="btnFileUp" aria-label="Parent directory">..</button>
+          <label for="filePathInput" class="sr-only">Current directory path</label>
+          <input type="text" id="filePathInput" class="input mono" value="/sdcard" />
+          <button type="button" class="btn btn-sm btn-secondary" id="btnLoadFiles" data-i18n="goBtn">فتح</button>
+          <label class="btn btn-sm btn-primary file-upload-label">
+            <span data-i18n="uploadBtn">رفع ملف</span>
+            <input type="file" id="fileUploadInput" hidden />
+          </label>
+        </div>
+        <div class="list-container" id="filesList">
+          <div class="state-box">اتصل بالجهاز ثم اضغط "فتح" لتصفح الملفات.</div>
+        </div>
+      </div>
+
+      <!-- TAB: RECORDINGS -->
+      <div class="tab-panel" id="panel-recordings" role="tabpanel">
+        <div class="panel-header">
+          <button type="button" class="btn btn-sm btn-primary" id="btnRecStart2" data-i18n="recordStart">بدء تسجيل MP4</button>
+          <button type="button" class="btn btn-sm btn-danger-outline" id="btnRecStop2" data-i18n="recordStop">إيقاف وحفظ</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnRefreshRecs" data-i18n="refresh">تحديث</button>
+        </div>
+        <div class="list-container" id="recordingsList">
+          <div class="state-box">لا توجد تسجيلات محملة بعد.</div>
+        </div>
+      </div>
+
+      <!-- TAB: AI / MCP INTEGRATION -->
+      <div class="tab-panel" id="panel-ai" role="tabpanel">
+        <div class="sub-card">
+          <h3>MCP Server Config (Antigravity / Muse / Instinct / Claude)</h3>
+          <p class="muted-note">انسخ الإعداد التالي مباشرة لأي وكيل ذكاء اصطناعي يدعم MCP للتحكم الكامل في هاتفك:</p>
+          <pre class="code-block" id="mcpConfigBlock"></pre>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnCopyMcp">نسخ إعداد MCP</button>
+        </div>
+
+        <div class="sub-card">
+          <h3>Direct REST API Example (curl)</h3>
+          <pre class="code-block" id="curlConfigBlock"></pre>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnCopyCurl">نسخ أمر curl</button>
+        </div>
+
+        <div class="sub-card">
+          <div class="sub-card-head">
+            <h3>Device Audit Log</h3>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnLoadLogs">تحديث السجل</button>
+          </div>
+          <pre class="terminal-output small" id="auditLogOutput">No logs loaded.</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Connection Modal -->
+  <div class="modal-backdrop hidden" id="connectModal" role="dialog" aria-modal="true" aria-labelledby="connectModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="connectModalTitle" data-i18n="connectModalTitle">الاتصال بجهاز أندرويد</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCloseModal" aria-label="Close">X</button>
+      </div>
+      <form id="connectForm" class="modal-form">
+        <div class="field">
+          <label for="inputBaseUrl" data-i18n="serverUrlLabel">عنوان الجهاز (LAN IP:Port أو رابط Tunnel)</label>
+          <input type="url" id="inputBaseUrl" class="input mono" placeholder="http://192.168.1.10:8765 أو https://xxxx.trycloudflare.com" required />
+        </div>
+        <div class="field">
+          <label for="inputToken" data-i18n="tokenLabel">رمز الدخول (Access Token)</label>
+          <input type="text" id="inputToken" class="input mono" placeholder="DB-XXXXXXXXXX" required />
+        </div>
+        <div class="field-error hidden" id="connectError" role="alert"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="btnDisconnect" data-i18n="disconnectBtn">قطع الاتصال</button>
+          <button type="submit" class="btn btn-primary" id="btnSubmitConnect" data-i18n="connectSubmit">اتصال الآن</button>
+        </div>
+      </form>
+      <div class="modal-note">
+        <p data-i18n="mixedContentNote">ملاحظة: للاتصال المباشر عبر IP محلي (HTTP) افتح رابط الموبايل مباشرة في المتصفح (http://IP:8765). أما من صفحة Cloudflare Pages (HTTPS) فاستخدم رابط Cloudflare Tunnel (https://*.trycloudflare.com) أو Tailscale HTTPS.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

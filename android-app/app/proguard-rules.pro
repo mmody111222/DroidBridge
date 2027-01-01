@@ -1,0 +1,4 @@
+-keep class com.droidbridge.app.** { *; }
+-keep class io.ktor.** { *; }
+-dontwarn io.ktor.**
+-dontwarn org.slf4j.**

@@ -1,0 +1,22 @@
+# Gradle / Android
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/app/src/main/jniLibs/**/*.so
+*.keystore
+*.jks
+*.apk
+*.aab
+
+# Node / Web
+node_modules/
+.wrangler/
+.env
+.env.*
+
+# OS / IDE
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

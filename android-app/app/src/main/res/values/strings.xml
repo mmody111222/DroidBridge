@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DroidBridge</string>
+    <string name="accessibility_service_label">DroidBridge Full Control</string>
+    <string name="accessibility_service_description">Allows DroidBridge to inspect UI trees, perform touch/swipe/text actions, and open apps or settings remotely for your browser or AI agent.</string>
+    <string name="notification_listener_label">DroidBridge Notifications</string>
+</resources>
