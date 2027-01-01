@@ -44,14 +44,39 @@ class ScreenCaptureManager(private val context: Context) {
     @Volatile var streamHeight: Int = 1280
         private set
     @Volatile var jpegQuality: Int = 65
-    @Volatile var targetFps: Int = 12
+    @Volatile var targetFps: Int = 15
     @Volatile var scaleFactor: Float = 0.55f
 
     private var lastFrameCapturedMs: Long = 0L
+    private var lastFrameEmittedMs: Long = 0L
     private var frameCounter: Int = 0
     private var fpsWindowStartMs: Long = System.currentTimeMillis()
 
     var onFrameAvailable: ((ByteArray) -> Unit)? = null
+
+    // Heartbeat keeps live Web UI updated smoothly even when phone display is static
+    private val idleHeartbeatRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            val frame = latestFrame.get()
+            if (frame != null && (now - lastFrameEmittedMs) >= 450L) {
+                lastFrameEmittedMs = now
+                onFrameAvailable?.invoke(frame)
+                recordFpsTick(now)
+            }
+            captureHandler?.postDelayed(this, 500L)
+        }
+    }
+
+    private fun recordFpsTick(now: Long) {
+        frameCounter++
+        if (now - fpsWindowStartMs >= 1000L) {
+            val fps = frameCounter
+            frameCounter = 0
+            fpsWindowStartMs = now
+            BridgeState.update { it.copy(currentFps = fps) }
+        }
+    }
 
     fun recordingsDir(): File {
         val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "recordings")
@@ -64,7 +89,7 @@ class ScreenCaptureManager(private val context: Context) {
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjection = mpm.getMediaProjection(resultCode, data)
 
-        captureThread = HandlerThread("DroidBridgeCapture").apply { start() }
+        captureThread = HandlerThread("AndroDiveCapture").apply { start() }
         captureHandler = Handler(captureThread!!.looper)
 
         mediaProjection?.registerCallback(object : MediaProjection.Callback() {
@@ -76,6 +101,7 @@ class ScreenCaptureManager(private val context: Context) {
         }, captureHandler)
 
         setupStreamDisplay()
+        captureHandler?.postDelayed(idleHeartbeatRunnable, 500L)
         BridgeState.update { it.copy(screenCaptureActive = true) }
         BridgeState.log("Screen", "PROJECTION_STARTED", "${streamWidth}x${streamHeight}")
     }
@@ -109,7 +135,7 @@ class ScreenCaptureManager(private val context: Context) {
         streamWidth = streamWidth.coerceAtLeast(240)
         streamHeight = streamHeight.coerceAtLeast(240)
 
-        imageReader = ImageReader.newInstance(streamWidth, streamHeight, PixelFormat.RGBA_8888, 2)
+        imageReader = ImageReader.newInstance(streamWidth, streamHeight, PixelFormat.RGBA_8888, 3)
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = try {
                 reader.acquireLatestImage()
@@ -149,15 +175,9 @@ class ScreenCaptureManager(private val context: Context) {
 
                 val jpegBytes = baos.toByteArray()
                 latestFrame.set(jpegBytes)
+                lastFrameEmittedMs = now
                 onFrameAvailable?.invoke(jpegBytes)
-
-                frameCounter++
-                if (now - fpsWindowStartMs >= 1000L) {
-                    val fps = frameCounter
-                    frameCounter = 0
-                    fpsWindowStartMs = now
-                    BridgeState.update { it.copy(currentFps = fps) }
-                }
+                recordFpsTick(now)
             } catch (_: Exception) {
             } finally {
                 image.close()
@@ -165,7 +185,7 @@ class ScreenCaptureManager(private val context: Context) {
         }, captureHandler)
 
         streamDisplay = mp.createVirtualDisplay(
-            "DroidBridgeStream",
+            "AndroDiveStream",
             streamWidth,
             streamHeight,
             dpi,
@@ -191,7 +211,7 @@ class ScreenCaptureManager(private val context: Context) {
             val recH = (((recW * ratio).toInt().coerceAtMost(1920)) / 16) * 16
 
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val outFile = File(recordingsDir(), "droidbridge_$stamp.mp4")
+            val outFile = File(recordingsDir(), "androdive_$stamp.mp4")
 
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
@@ -212,7 +232,7 @@ class ScreenCaptureManager(private val context: Context) {
             }
 
             recordDisplay = mp.createVirtualDisplay(
-                "DroidBridgeRecorder",
+                "AndroDiveRecorder",
                 recW,
                 recH,
                 dpi,
@@ -289,6 +309,7 @@ class ScreenCaptureManager(private val context: Context) {
     }
 
     fun stopAll() {
+        captureHandler?.removeCallbacks(idleHeartbeatRunnable)
         cleanupRecorder()
         try { streamDisplay?.release() } catch (_: Exception) {}
         streamDisplay = null

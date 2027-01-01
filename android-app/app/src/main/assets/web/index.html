@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>DroidBridge | Android Remote &amp; AI Control Console</title>
+  <title>AndroDive | Universal Android Remote &amp; AI Bridge</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -16,7 +16,7 @@
         <circle cx="54" cy="68" r="4" fill="#10B981"/>
       </svg>
       <div>
-        <h1 class="brand-title">DroidBridge</h1>
+        <h1 class="brand-title">AndroDive</h1>
         <p class="brand-sub" id="statusSummary" data-i18n="disconnected">غير متصل بجهاز</p>
       </div>
     </div>
@@ -43,6 +43,7 @@
           <span class="mono-tag" id="batteryTag">--%</span>
         </div>
         <div class="stage-controls">
+          <button type="button" class="btn btn-sm btn-ghost" id="btnCursorToggle" data-i18n="cursorToggle" disabled>المؤشر: ON</button>
           <button type="button" class="btn btn-sm btn-ghost" id="btnPauseStream" data-i18n="pauseStream" disabled>إيقاف البث مؤقتاً</button>
           <button type="button" class="btn btn-sm btn-ghost" id="btnScreenshot" data-i18n="screenshot" disabled>لقطة شاشة</button>
           <button type="button" class="btn btn-sm btn-danger-outline" id="btnRecordToggle" data-i18n="recordStart" disabled>تسجيل فيديو</button>
@@ -50,10 +51,15 @@
         </div>
       </div>
 
+      <div class="pause-banner hidden" id="pauseBanner" role="status">
+        <span data-i18n="pausedByTouch">تم إيقاف التحكم مؤقتاً لأنك لمست شاشة الموبايل</span>
+        <button type="button" class="btn btn-sm btn-primary" id="btnResumeControl" data-i18n="resumeBtn">كمل / Resume</button>
+      </div>
+
       <div class="phone-stage" id="phoneStage">
         <div class="stage-empty" id="stageEmpty">
-          <h2 data-i18n="emptyTitle">افتح تطبيق DroidBridge على الموبايل واضغط START</h2>
-          <p data-i18n="emptyDesc">انسخ رابط IP:Port أو رابط النفق مع رمز الدخول، ثم اضغط "اتصال بجهاز" للتحكم المباشر من المتصفح أو ربط Muse و Instinct.</p>
+          <h2 data-i18n="emptyTitle">افتح تطبيق AndroDive على الموبايل واضغط START</h2>
+          <p data-i18n="emptyDesc">انسخ رابط IP:Port أو رابط النفق مع رمز الدخول، ثم اضغط "اتصال بجهاز" للتحكم المباشر من المتصفح أو ربط أي وكيل AI.</p>
           <button type="button" class="btn btn-primary" id="btnEmptyConnect" data-i18n="connectNow">إدخال بيانات الجهاز الآن</button>
         </div>
 

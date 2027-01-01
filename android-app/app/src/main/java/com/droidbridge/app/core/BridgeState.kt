@@ -29,6 +29,10 @@ data class BridgeUiState(
     val tunnelEnabled: Boolean = false,
     val tunnelBinaryAvailable: Boolean = false,
     val customTunnelToken: String = "",
+    val cursorEnabled: Boolean = true,
+    val wakeWordEnabled: Boolean = false,
+    val wakeWordPhrase: String = "يا أندرو",
+    val isPausedByUser: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val screenCaptureActive: Boolean = false,
     val isRecording: Boolean = false,
@@ -42,11 +46,15 @@ data class BridgeUiState(
 )
 
 object BridgeState {
-    private const val PREFS_NAME = "droidbridge_prefs"
+    private const val PREFS_NAME = "androdive_prefs"
+    private const val LEGACY_PREFS_NAME = "droidbridge_prefs"
     private const val KEY_TOKEN = "auth_token"
     private const val KEY_PORT = "server_port"
     private const val KEY_TUNNEL_ENABLED = "tunnel_enabled"
     private const val KEY_CUSTOM_TUNNEL_TOKEN = "custom_tunnel_token"
+    private const val KEY_CURSOR_ENABLED = "cursor_enabled"
+    private const val KEY_WAKE_ENABLED = "wake_word_enabled"
+    private const val KEY_WAKE_PHRASE = "wake_word_phrase"
 
     private val _state = MutableStateFlow(BridgeUiState())
     val state: StateFlow<BridgeUiState> = _state.asStateFlow()
@@ -61,14 +69,21 @@ object BridgeState {
 
     fun init(context: Context) {
         val p = prefs(context)
-        var savedToken = p.getString(KEY_TOKEN, null)
+        val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        var savedToken = p.getString(KEY_TOKEN, null) ?: legacy.getString(KEY_TOKEN, null)
         if (savedToken.isNullOrBlank()) {
             savedToken = generateToken()
-            p.edit().putString(KEY_TOKEN, savedToken).apply()
         }
-        val savedPort = p.getInt(KEY_PORT, 8765)
-        val tunnelOn = p.getBoolean(KEY_TUNNEL_ENABLED, false)
-        val customTunnel = p.getString(KEY_CUSTOM_TUNNEL_TOKEN, "") ?: ""
+        p.edit().putString(KEY_TOKEN, savedToken).apply()
+
+        val savedPort = p.getInt(KEY_PORT, legacy.getInt(KEY_PORT, 8765))
+        val tunnelOn = p.getBoolean(KEY_TUNNEL_ENABLED, legacy.getBoolean(KEY_TUNNEL_ENABLED, false))
+        val customTunnel = p.getString(KEY_CUSTOM_TUNNEL_TOKEN, null)
+            ?: legacy.getString(KEY_CUSTOM_TUNNEL_TOKEN, "") ?: ""
+        val cursorOn = p.getBoolean(KEY_CURSOR_ENABLED, true)
+        val wakeOn = p.getBoolean(KEY_WAKE_ENABLED, false)
+        val wakePhrase = p.getString(KEY_WAKE_PHRASE, "يا أندرو") ?: "يا أندرو"
+
         val ips = NetworkUtils.detectIps()
         val hasTunnelBin = TunnelManager.hasCloudflaredBinary(context)
 
@@ -80,6 +95,9 @@ object BridgeState {
                 tailscaleIp = ips.tailscaleIp,
                 tunnelEnabled = tunnelOn,
                 customTunnelToken = customTunnel,
+                cursorEnabled = cursorOn,
+                wakeWordEnabled = wakeOn,
+                wakeWordPhrase = wakePhrase,
                 tunnelBinaryAvailable = hasTunnelBin
             )
         }
@@ -109,6 +127,31 @@ object BridgeState {
         _state.update { it.copy(customTunnelToken = token.trim()) }
     }
 
+    fun setCursorEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CURSOR_ENABLED, enabled).apply()
+        _state.update { it.copy(cursorEnabled = enabled) }
+    }
+
+    fun setWakeWordSettings(context: Context, enabled: Boolean, phrase: String) {
+        val clean = phrase.trim().ifBlank { "يا أندرو" }
+        prefs(context).edit()
+            .putBoolean(KEY_WAKE_ENABLED, enabled)
+            .putString(KEY_WAKE_PHRASE, clean)
+            .apply()
+        _state.update { it.copy(wakeWordEnabled = enabled, wakeWordPhrase = clean) }
+    }
+
+    fun setPausedByUser(paused: Boolean, reason: String = "") {
+        _state.update { it.copy(isPausedByUser = paused) }
+        if (reason.isNotBlank()) {
+            log("Control", if (paused) "PAUSED" else "RESUMED", reason)
+        }
+    }
+
+    fun clearLogs() {
+        _state.update { it.copy(logs = emptyList()) }
+    }
+
     fun update(transform: (BridgeUiState) -> BridgeUiState) {
         _state.update(transform)
     }
@@ -123,10 +166,10 @@ object BridgeState {
             timestamp = timeFormat.format(Date()),
             source = source,
             action = action,
-            detail = detail.take(160)
+            detail = detail.take(180)
         )
         _state.update { current ->
-            val updated = (listOf(entry) + current.logs).take(120)
+            val updated = (listOf(entry) + current.logs).take(150)
             current.copy(logs = updated)
         }
     }
@@ -135,7 +178,7 @@ object BridgeState {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val random = SecureRandom()
         return buildString {
-            append("DB-")
+            append("AD-")
             repeat(10) {
                 append(alphabet[random.nextInt(alphabet.length)])
             }

@@ -36,18 +36,32 @@ class DroidAccessibilityService : AccessibilityService() {
     }
 
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private var cursorOverlay: CursorOverlayManager? = null
+
+    @Volatile
+    private var lastInjectedGestureMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        cursorOverlay = CursorOverlayManager(this).also { it.attach() }
         BridgeState.update { it.copy(accessibilityEnabled = true) }
-        BridgeState.log("System", "ACCESSIBILITY_CONNECTED", "Full device control active")
+        BridgeState.log("System", "ACCESSIBILITY_CONNECTED", "Full control + visual cursor active")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString()
+        if (event == null) return
+        val pkg = event.packageName?.toString()
         if (!pkg.isNullOrBlank() && pkg != "com.android.systemui") {
             currentPackageName = pkg
+        }
+        // Detect user touch takeover while remote automation is active
+        if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
+            val now = System.currentTimeMillis()
+            val sinceInjected = now - lastInjectedGestureMs
+            if (sinceInjected > 450L && BridgeState.state.value.connectedClients > 0 && !BridgeState.state.value.isPausedByUser) {
+                BridgeState.setPausedByUser(true, "User touched screen — paused remote automation")
+            }
         }
     }
 
@@ -56,6 +70,8 @@ class DroidAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        cursorOverlay?.detach()
+        cursorOverlay = null
         if (instance === this) {
             instance = null
         }
@@ -64,17 +80,33 @@ class DroidAccessibilityService : AccessibilityService() {
     }
 
     suspend fun tap(x: Float, y: Float, durationMs: Long = 50L): Boolean {
-        val path = Path().apply { moveTo(x.coerceAtLeast(0f), y.coerceAtLeast(0f)) }
+        val tx = x.coerceAtLeast(0f)
+        val ty = y.coerceAtLeast(0f)
+        val ready = CompletableDeferred<Unit>()
+        val overlay = cursorOverlay
+        if (overlay != null && BridgeState.state.value.cursorEnabled) {
+            overlay.animateTap(tx, ty) { ready.complete(Unit) }
+            withTimeoutOrNull(400L) { ready.await() }
+        }
+        lastInjectedGestureMs = System.currentTimeMillis()
+        val path = Path().apply { moveTo(tx, ty) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(10L, 5000L))
         return dispatchGestureSuspending(GestureDescription.Builder().addStroke(stroke).build())
     }
 
     suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300L): Boolean {
+        val sx1 = x1.coerceAtLeast(0f)
+        val sy1 = y1.coerceAtLeast(0f)
+        val sx2 = x2.coerceAtLeast(0f)
+        val sy2 = y2.coerceAtLeast(0f)
+        val dur = durationMs.coerceIn(30L, 5000L)
+        cursorOverlay?.animateSwipe(sx1, sy1, sx2, sy2, dur)
+        lastInjectedGestureMs = System.currentTimeMillis()
         val path = Path().apply {
-            moveTo(x1.coerceAtLeast(0f), y1.coerceAtLeast(0f))
-            lineTo(x2.coerceAtLeast(0f), y2.coerceAtLeast(0f))
+            moveTo(sx1, sy1)
+            lineTo(sx2, sy2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(30L, 5000L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         return dispatchGestureSuspending(GestureDescription.Builder().addStroke(stroke).build())
     }
 

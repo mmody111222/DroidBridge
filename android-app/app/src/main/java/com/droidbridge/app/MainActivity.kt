@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +45,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -53,6 +56,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,17 +91,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.droidbridge.app.core.BridgeState
-import com.droidbridge.app.core.BridgeUiState
 import com.droidbridge.app.core.NetworkUtils
 import com.droidbridge.app.service.DroidAccessibilityService
 import com.droidbridge.app.service.DroidBridgeService
 import com.droidbridge.app.service.DroidNotificationListener
 
-private val BgCanvas = Color(0xFF0B0E11)
-private val SurfaceCard = Color(0xFF141920)
-private val BorderSubtle = Color(0xFF232B35)
-private val TextPrimary = Color(0xFFF0F4F8)
-private val TextMuted = Color(0xFF94A3B8)
+private val BgCanvas = Color(0xFF090C10)
+private val SurfaceCard = Color(0xFF12171E)
+private val SurfaceInset = Color(0xFF0D1117)
+private val BorderSubtle = Color(0xFF212936)
+private val TextPrimary = Color(0xFFF1F5F9)
+private val TextMuted = Color(0xFF8B99AD)
 private val AccentEmerald = Color(0xFF10B981)
 private val DangerRed = Color(0xFFEF4444)
 private val WarnAmber = Color(0xFFF59E0B)
@@ -108,8 +114,7 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             startBridgeService(result.resultCode, result.data)
         } else {
-            // Start server even without MediaProjection (Accessibility screenshot + full control still work!)
-            Toast.makeText(this, "Screen stream skipped — server started in Control-Only mode", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Screen mirror skipped — running in Control-Only mode", Toast.LENGTH_SHORT).show()
             startBridgeService(0, null)
         }
     }
@@ -139,7 +144,7 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = BgCanvas) {
-                    DroidBridgeHomeScreen(
+                    AndroDiveHomeScreen(
                         onStartClicked = { requestScreenCaptureAndStart() },
                         onStopClicked = { stopBridgeService() },
                         onToggleTunnel = { enabled -> toggleTunnel(enabled) },
@@ -235,7 +240,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun DroidBridgeHomeScreen(
+private fun AndroDiveHomeScreen(
     onStartClicked: () -> Unit,
     onStopClicked: () -> Unit,
     onToggleTunnel: (Boolean) -> Unit,
@@ -246,8 +251,12 @@ private fun DroidBridgeHomeScreen(
 ) {
     val context = LocalContext.current
     val state by BridgeState.state.collectAsState()
+
+    var menuExpanded by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
-    var showConfigDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showLogsDialog by remember { mutableStateOf(false) }
+    var showPermissionsDialog by remember { mutableStateOf(false) }
 
     val lanUrl = "http://${state.lanIp}:${state.port}"
     val tailscaleUrl = state.tailscaleIp?.let { "http://$it:${state.port}" }
@@ -260,55 +269,133 @@ private fun DroidBridgeHomeScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header
+        // Minimal Premium Top Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "DroidBridge",
+                    text = "AndroDive",
                     color = TextPrimary,
                     fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp
                 )
-                Text(
-                    text = if (state.isRunning) "ONLINE • ${state.connectedClients} client(s) • ${state.currentFps} fps" else "READY • One-tap Android Control",
-                    color = if (state.isRunning) AccentEmerald else TextMuted,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isRunning) AccentEmerald else TextMuted)
+                    )
+                    Text(
+                        text = if (state.isRunning) {
+                            "LIVE • ${state.connectedClients} client • ${state.currentFps} fps"
+                        } else {
+                            "READY • Port ${state.port}"
+                        },
+                        color = if (state.isRunning) AccentEmerald else TextMuted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
-            OutlinedButton(
-                onClick = { showConfigDialog = true },
-                border = BorderStroke(1.dp, BorderSubtle),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text("Port: ${state.port}", color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { showQrDialog = true }) {
+                    Icon(Icons.Default.QrCode2, contentDescription = "Pair QR", tint = TextPrimary)
+                }
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = TextPrimary)
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = SurfaceCard
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Settings (Port, Cursor, Voice)", color = TextPrimary) },
+                            onClick = { menuExpanded = false; showSettingsDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Activity Log (${state.logs.size})", color = TextPrimary) },
+                            onClick = { menuExpanded = false; showLogsDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Permissions", color = TextPrimary) },
+                            onClick = { menuExpanded = false; showPermissionsDialog = true }
+                        )
+                    }
+                }
             }
         }
 
-        // One-Tap Power Card
+        // User-Touch Pause Banner (when user interrupts automation)
+        if (state.isPausedByUser) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2111)),
+                border = BorderStroke(1.dp, WarnAmber),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Control Paused", color = WarnAmber, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("You touched the screen. Resume when ready.", color = TextPrimary, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { BridgeState.setPausedByUser(false, "Resumed from app") },
+                        colors = ButtonDefaults.buttonColors(containerColor = WarnAmber, contentColor = BgCanvas),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Resume", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Primary Hero Control Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-            border = BorderStroke(1.dp, if (state.isRunning) AccentEmerald else BorderSubtle),
-            shape = RoundedCornerShape(16.dp)
+            border = BorderStroke(1.dp, if (state.isRunning) AccentEmerald.copy(alpha = 0.65f) else BorderSubtle),
+            shape = RoundedCornerShape(20.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(horizontal = 18.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Clean Power Button with subtle outer ring
                 Box(
                     modifier = Modifier
-                        .size(112.dp)
+                        .size(124.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = 2.dp,
+                            color = (if (state.isRunning) DangerRed else AccentEmerald).copy(alpha = 0.35f),
+                            shape = CircleShape
+                        )
+                        .padding(8.dp)
                         .clip(CircleShape)
                         .background(if (state.isRunning) DangerRed else AccentEmerald)
                         .clickable {
@@ -319,15 +406,16 @@ private fun DroidBridgeHomeScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
                             imageVector = Icons.Default.PowerSettingsNew,
-                            contentDescription = if (state.isRunning) "Stop Server" else "Start Server",
-                            tint = Color(0xFF0B0E11),
+                            contentDescription = if (state.isRunning) "Stop AndroDive" else "Start AndroDive",
+                            tint = BgCanvas,
                             modifier = Modifier.size(38.dp)
                         )
                         Text(
                             text = if (state.isRunning) "STOP" else "START",
-                            color = Color(0xFF0B0E11),
+                            color = BgCanvas,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp
+                            fontSize = 14.sp,
+                            letterSpacing = 1.sp
                         )
                     }
                 }
@@ -340,29 +428,42 @@ private fun DroidBridgeHomeScreen(
                     )
                 }
 
-                // Connection Details
-                ConnectionRow(label = "LAN IP : PORT", value = lanUrl, onCopy = { copyText(context, lanUrl) })
-                if (tailscaleUrl != null) {
-                    ConnectionRow(label = "TAILSCALE IP", value = tailscaleUrl, onCopy = { copyText(context, tailscaleUrl) })
-                }
-                if (state.tunnelUrl != null) {
-                    ConnectionRow(label = "PUBLIC TUNNEL", value = state.tunnelUrl!!, highlight = true, onCopy = { copyText(context, state.tunnelUrl!!) })
-                }
-                ConnectionRow(
-                    label = "ACCESS TOKEN",
-                    value = state.token,
-                    onCopy = { copyText(context, state.token) },
-                    trailingIcon = {
-                        IconButton(onClick = { BridgeState.regenerateToken(context) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Rotate Token", tint = TextMuted)
-                        }
+                // Clean Connection Fields
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.tunnelUrl != null) {
+                        ConnectionRow(
+                            label = "PUBLIC TUNNEL",
+                            value = state.tunnelUrl!!,
+                            highlight = true,
+                            onCopy = { copyText(context, state.tunnelUrl!!) }
+                        )
                     }
-                )
-                ConnectionRow(
-                    label = "AI MCP ENDPOINT",
-                    value = "$primaryUrl/mcp",
-                    onCopy = { copyText(context, "$primaryUrl/mcp") }
-                )
+                    ConnectionRow(
+                        label = "LAN IP : PORT",
+                        value = lanUrl,
+                        onCopy = { copyText(context, lanUrl) }
+                    )
+                    if (tailscaleUrl != null) {
+                        ConnectionRow(
+                            label = "TAILSCALE",
+                            value = tailscaleUrl,
+                            onCopy = { copyText(context, tailscaleUrl) }
+                        )
+                    }
+                    ConnectionRow(
+                        label = "ACCESS TOKEN",
+                        value = state.token,
+                        onCopy = { copyText(context, state.token) },
+                        trailingIcon = {
+                            IconButton(onClick = { BridgeState.regenerateToken(context) }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Rotate Token", tint = TextMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -370,49 +471,54 @@ private fun DroidBridgeHomeScreen(
                 ) {
                     Button(
                         onClick = { copyText(context, webAutoUrl) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgCanvas),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy Full URL", fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text("Copy Full URL", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                     OutlinedButton(
-                        onClick = { showQrDialog = true },
+                        onClick = { copyText(context, "$primaryUrl/mcp") },
+                        modifier = Modifier.height(48.dp),
                         border = BorderStroke(1.dp, BorderSubtle),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Default.QrCode2, contentDescription = "Show QR", tint = TextPrimary)
-                        Spacer(Modifier.width(6.dp))
-                        Text("QR", color = TextPrimary)
+                        Text("MCP", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
                     }
                 }
             }
         }
 
-        // Remote Tunnel Card
+        // Sleek Remote Tunnel Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = SurfaceCard),
             border = BorderStroke(1.dp, BorderSubtle),
-            shape = RoundedCornerShape(14.dp)
+            shape = RoundedCornerShape(16.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Remote Internet Tunnel", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = state.tunnelStatus,
                         color = if (state.tunnelUrl != null) AccentEmerald else TextMuted,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(10.dp))
                 Switch(
                     checked = state.tunnelEnabled,
                     onCheckedChange = onToggleTunnel,
@@ -421,115 +527,157 @@ private fun DroidBridgeHomeScreen(
             }
         }
 
-        // Permissions Checklist
+        // Compact Smart Permissions Card (expands prompt only if Accessibility is OFF)
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    if (!state.accessibilityEnabled) onOpenAccessibility()
+                    else showPermissionsDialog = true
+                },
             colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-            border = BorderStroke(1.dp, BorderSubtle),
-            shape = RoundedCornerShape(14.dp)
+            border = BorderStroke(1.dp, if (state.accessibilityEnabled) BorderSubtle else DangerRed.copy(alpha = 0.6f)),
+            shape = RoundedCornerShape(16.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Device Permissions", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                PermissionRow(
-                    title = "Accessibility Service (Full Control)",
-                    subtitle = "Tap, swipe, type, UI tree, open apps & settings",
-                    granted = state.accessibilityEnabled,
-                    required = true,
-                    onClick = onOpenAccessibility
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (state.accessibilityEnabled) Icons.Default.CheckCircle else Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = if (state.accessibilityEnabled) AccentEmerald else DangerRed,
+                    modifier = Modifier.size(22.dp)
                 )
-                PermissionRow(
-                    title = "Screen Capture & Recording",
-                    subtitle = if (state.screenCaptureActive) "Active (Live Stream + MP4 Record)" else "Granted when pressing START",
-                    granted = state.screenCaptureActive,
-                    required = false,
-                    onClick = { if (!state.isRunning) onStartClicked() }
-                )
-                PermissionRow(
-                    title = "Background Battery Exemption",
-                    subtitle = "Keeps server alive when screen locks",
-                    granted = state.batteryOptimizationIgnored,
-                    required = false,
-                    onClick = onOpenBatteryOpt
-                )
-                PermissionRow(
-                    title = "All Files Storage Access",
-                    subtitle = "Optional: Browse & transfer /sdcard files",
-                    granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager(),
-                    required = false,
-                    onClick = onOpenAllFiles
-                )
-                PermissionRow(
-                    title = "Notifications Reader",
-                    subtitle = "Optional: Let browser/AI read notifications",
-                    granted = state.notificationAccessEnabled,
-                    required = false,
-                    onClick = onOpenNotifications
-                )
-            }
-        }
-
-        // Live Audit Log
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-            border = BorderStroke(1.dp, BorderSubtle),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Activity Log", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                if (state.logs.isEmpty()) {
-                    Text("No commands yet. Press START and open the URL in your browser or connect your AI agent.", color = TextMuted, fontSize = 12.sp)
-                } else {
-                    state.logs.take(12).forEach { entry ->
-                        Text(
-                            text = "[${entry.timestamp}] ${entry.source}/${entry.action}: ${entry.detail}",
-                            color = TextMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.accessibilityEnabled) "Full Control Ready" else "Enable Accessibility Service",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = if (state.accessibilityEnabled) {
+                            "Cursor: ${if (state.cursorEnabled) "ON" else "OFF"} • Tap to manage permissions"
+                        } else {
+                            "Required for touch, cursor, UI tree & app control"
+                        },
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
                 }
+                Text(
+                    text = if (state.accessibilityEnabled) "MANAGE" else "OPEN",
+                    color = if (state.accessibilityEnabled) AccentEmerald else DangerRed,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
     }
 
+    // QR Pairing Modal
     if (showQrDialog) {
         val qrBmp = remember(webAutoUrl) { NetworkUtils.generateQrBitmap(webAutoUrl, 600) }
         AlertDialog(
             onDismissRequest = { showQrDialog = false },
             containerColor = SurfaceCard,
-            title = { Text("Scan to Control", color = TextPrimary) },
+            title = { Text("Pair Device or AI Agent", color = TextPrimary) },
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (qrBmp != null) {
                         Image(
                             bitmap = qrBmp.asImageBitmap(),
-                            contentDescription = "Connection QR Code",
+                            contentDescription = "AndroDive QR Code",
                             modifier = Modifier
                                 .size(220.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                         )
                     }
                     Text(webAutoUrl, color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showQrDialog = false }) { Text("Close", color = AccentEmerald) }
+                TextButton(onClick = { copyText(context, webAutoUrl) }) { Text("Copy URL", color = AccentEmerald) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQrDialog = false }) { Text("Close", color = TextMuted) }
             }
         )
     }
 
-    if (showConfigDialog) {
+    // Settings Modal (moved cleanly under 3-dot menu)
+    if (showSettingsDialog) {
         var portText by remember { mutableStateOf(state.port.toString()) }
         var tunnelTok by remember { mutableStateOf(state.customTunnelToken) }
+        var cursorOn by remember { mutableStateOf(state.cursorEnabled) }
+        var wakeOn by remember { mutableStateOf(state.wakeWordEnabled) }
+        var wakePhrase by remember { mutableStateOf(state.wakeWordPhrase) }
+
         AlertDialog(
-            onDismissRequest = { showConfigDialog = false },
+            onDismissRequest = { showSettingsDialog = false },
             containerColor = SurfaceCard,
-            title = { Text("Server Settings", color = TextPrimary) },
+            title = { Text("AndroDive Settings", color = TextPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Visual Mouse Cursor", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("Animated pointer & tap pulse on screen", color = TextMuted, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = cursorOn,
+                            onCheckedChange = { cursorOn = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = BgCanvas, checkedTrackColor = AccentEmerald)
+                        )
+                    }
+
+                    HorizontalDivider(color = BorderSubtle)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Voice Wake Word (Optional)", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("Customize trigger phrase (Stage 2 Voice)", color = TextMuted, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = wakeOn,
+                            onCheckedChange = { wakeOn = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = BgCanvas, checkedTrackColor = AccentEmerald)
+                        )
+                    }
+
+                    if (wakeOn) {
+                        OutlinedTextField(
+                            value = wakePhrase,
+                            onValueChange = { wakePhrase = it },
+                            label = { Text("Wake Phrase (e.g. يا أندرو)") },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentEmerald,
+                                unfocusedBorderColor = BorderSubtle,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            )
+                        )
+                    }
+
+                    HorizontalDivider(color = BorderSubtle)
+
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { portText = it.filter { ch -> ch.isDigit() } },
@@ -543,10 +691,11 @@ private fun DroidBridgeHomeScreen(
                             unfocusedTextColor = TextPrimary
                         )
                     )
+
                     OutlinedTextField(
                         value = tunnelTok,
                         onValueChange = { tunnelTok = it },
-                        label = { Text("Cloudflare Tunnel Token (Optional)") },
+                        label = { Text("Cloudflare Named Tunnel Token (Optional)") },
                         placeholder = { Text("Leave blank for free quick tunnel") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -563,11 +712,107 @@ private fun DroidBridgeHomeScreen(
                     val p = portText.toIntOrNull() ?: 8765
                     BridgeState.setPort(context, p)
                     BridgeState.setCustomTunnelToken(context, tunnelTok)
-                    showConfigDialog = false
-                }) { Text("Save", color = AccentEmerald) }
+                    BridgeState.setCursorEnabled(context, cursorOn)
+                    BridgeState.setWakeWordSettings(context, wakeOn, wakePhrase)
+                    showSettingsDialog = false
+                }) { Text("Save", color = AccentEmerald, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showConfigDialog = false }) { Text("Cancel", color = TextMuted) }
+                TextButton(onClick = { showSettingsDialog = false }) { Text("Cancel", color = TextMuted) }
+            }
+        )
+    }
+
+    // Activity Log Modal (moved cleanly under 3-dot menu!)
+    if (showLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogsDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text("Activity Log", color = TextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (state.logs.isEmpty()) {
+                        Text("No activity recorded yet.", color = TextMuted, fontSize = 12.sp)
+                    } else {
+                        state.logs.take(50).forEach { entry ->
+                            Text(
+                                text = "[${entry.timestamp}] ${entry.source}/${entry.action}: ${entry.detail}",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val all = state.logs.joinToString("\n") { "[${it.timestamp}] ${it.source}/${it.action}: ${it.detail}" }
+                    copyText(context, all.ifBlank { "No logs" })
+                }) { Text("Copy", color = AccentEmerald) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { BridgeState.clearLogs() }) { Text("Clear", color = DangerRed) }
+                    TextButton(onClick = { showLogsDialog = false }) { Text("Close", color = TextMuted) }
+                }
+            }
+        )
+    }
+
+    // Permissions Manager Modal
+    if (showPermissionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showPermissionsDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text("Device Permissions", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PermissionRow(
+                        title = "Accessibility Service",
+                        subtitle = "Touch, cursor, UI tree, apps & settings",
+                        granted = state.accessibilityEnabled,
+                        required = true,
+                        onClick = onOpenAccessibility
+                    )
+                    PermissionRow(
+                        title = "Screen Mirror & Record",
+                        subtitle = if (state.screenCaptureActive) "Active" else "Granted on START",
+                        granted = state.screenCaptureActive,
+                        required = false,
+                        onClick = { showPermissionsDialog = false; if (!state.isRunning) onStartClicked() }
+                    )
+                    PermissionRow(
+                        title = "Battery Exemption",
+                        subtitle = "Keep alive when screen locks",
+                        granted = state.batteryOptimizationIgnored,
+                        required = false,
+                        onClick = onOpenBatteryOpt
+                    )
+                    PermissionRow(
+                        title = "All Files Access",
+                        subtitle = "Optional: /sdcard file manager",
+                        granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager(),
+                        required = false,
+                        onClick = onOpenAllFiles
+                    )
+                    PermissionRow(
+                        title = "Notifications Reader",
+                        subtitle = "Optional: Read active notifications",
+                        granted = state.notificationAccessEnabled,
+                        required = false,
+                        onClick = onOpenNotifications
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPermissionsDialog = false }) { Text("Done", color = AccentEmerald) }
             }
         )
     }
@@ -584,10 +829,10 @@ private fun ConnectionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(BgCanvas)
-            .border(1.dp, if (highlight) AccentEmerald else BorderSubtle, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceInset)
+            .border(1.dp, if (highlight) AccentEmerald else BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -620,7 +865,7 @@ private fun PermissionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(BgCanvas)
+            .background(SurfaceInset)
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -629,7 +874,7 @@ private fun PermissionRow(
             imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
             contentDescription = null,
             tint = if (granted) AccentEmerald else if (required) DangerRed else WarnAmber,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(20.dp)
         )
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -648,6 +893,6 @@ private fun PermissionRow(
 
 private fun copyText(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("DroidBridge", text))
-    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+    cm.setPrimaryClip(ClipData.newPlainText("AndroDive", text))
+    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
 }

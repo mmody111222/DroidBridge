@@ -42,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -50,7 +51,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Duration
-import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.ConcurrentHashMap
 
 class DroidHttpServer(
     private val context: Context,
@@ -58,7 +59,8 @@ class DroidHttpServer(
     private val screenCapture: ScreenCaptureManager
 ) {
     private var engine: ApplicationEngine? = null
-    private val wsSessions = CopyOnWriteArraySet<DefaultWebSocketServerSession>()
+    // Each WebSocket client owns a conflated Channel so Ktor send() is strictly serialized (fixes 0 fps!)
+    private val wsChannels = ConcurrentHashMap<DefaultWebSocketServerSession, Channel<ByteArray>>()
     private val mcpHandler = McpHandler(systemController, screenCapture)
     private var broadcastScope: CoroutineScope? = null
 
@@ -67,18 +69,8 @@ class DroidHttpServer(
         broadcastScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         screenCapture.onFrameAvailable = { jpegBytes ->
-            val scope = broadcastScope
-            if (scope != null && wsSessions.isNotEmpty()) {
-                scope.launch {
-                    for (session in wsSessions) {
-                        try {
-                            session.send(Frame.Binary(true, jpegBytes))
-                        } catch (_: Exception) {
-                            wsSessions.remove(session)
-                            BridgeState.update { it.copy(connectedClients = wsSessions.size) }
-                        }
-                    }
-                }
+            for (ch in wsChannels.values) {
+                ch.trySend(jpegBytes)
             }
         }
 
@@ -110,11 +102,33 @@ class DroidHttpServer(
                     call.addPnaHeader()
                     val json = JSONObject()
                         .put("ok", true)
-                        .put("app", "DroidBridge")
-                        .put("version", "1.0.0")
+                        .put("app", "AndroDive")
+                        .put("version", "2.0.0")
                         .put("accessibility", DroidAccessibilityService.isConnected())
                         .put("screenCapture", BridgeState.state.value.screenCaptureActive)
+                        .put("cursorEnabled", BridgeState.state.value.cursorEnabled)
+                        .put("isPausedByUser", BridgeState.state.value.isPausedByUser)
                     call.respondJson(json)
+                }
+
+                post("/api/control/pause") {
+                    if (!call.requireAuth()) return@post
+                    BridgeState.setPausedByUser(true, "Paused via API")
+                    call.respondJson(JSONObject().put("ok", true).put("paused", true))
+                }
+
+                post("/api/control/resume") {
+                    if (!call.requireAuth()) return@post
+                    BridgeState.setPausedByUser(false, "Resumed via API")
+                    call.respondJson(JSONObject().put("ok", true).put("paused", false))
+                }
+
+                post("/api/cursor/config") {
+                    if (!call.requireAuth()) return@post
+                    val body = call.readJsonBody()
+                    val enabled = body.optBoolean("enabled", true)
+                    BridgeState.setCursorEnabled(this@DroidHttpServer.context, enabled)
+                    call.respondJson(JSONObject().put("ok", true).put("cursorEnabled", enabled))
                 }
 
                 // Embedded static Web Controller (works offline on LAN!)
@@ -484,35 +498,48 @@ class DroidHttpServer(
                         return@webSocket
                     }
 
-                    wsSessions.add(this)
-                    BridgeState.update { it.copy(connectedClients = wsSessions.size) }
-                    BridgeState.log("WS", "CLIENT_CONNECTED", "Active clients: ${wsSessions.size}")
+                    val frameChannel = Channel<ByteArray>(Channel.CONFLATED)
+                    wsChannels[this] = frameChannel
+                    BridgeState.update { it.copy(connectedClients = wsChannels.size) }
+                    BridgeState.log("WS", "CLIENT_CONNECTED", "Active clients: ${wsChannels.size}")
+
+                    val senderJob = launch(Dispatchers.IO) {
+                        try {
+                            val (w, h) = systemController.getScreenMetrics()
+                            send(
+                                Frame.Text(
+                                    JSONObject()
+                                        .put("type", "hello")
+                                        .put("app", "AndroDive")
+                                        .put("screenWidth", w)
+                                        .put("screenHeight", h)
+                                        .put("accessibility", DroidAccessibilityService.isConnected())
+                                        .put("screenCapture", BridgeState.state.value.screenCaptureActive)
+                                        .put("isRecording", BridgeState.state.value.isRecording)
+                                        .put("cursorEnabled", BridgeState.state.value.cursorEnabled)
+                                        .put("isPausedByUser", BridgeState.state.value.isPausedByUser)
+                                        .toString()
+                                )
+                            )
+                            screenCapture.getLatestJpegFrame()?.let { frameChannel.trySend(it) }
+                            for (jpeg in frameChannel) {
+                                send(Frame.Binary(true, jpeg))
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
 
                     try {
-                        val (w, h) = systemController.getScreenMetrics()
-                        send(
-                            Frame.Text(
-                                JSONObject()
-                                    .put("type", "hello")
-                                    .put("screenWidth", w)
-                                    .put("screenHeight", h)
-                                    .put("accessibility", DroidAccessibilityService.isConnected())
-                                    .put("screenCapture", BridgeState.state.value.screenCaptureActive)
-                                    .put("isRecording", BridgeState.state.value.isRecording)
-                                    .toString()
-                            )
-                        )
-                        // Send latest frame immediately
-                        screenCapture.getLatestJpegFrame()?.let { send(Frame.Binary(true, it)) }
-
                         for (frame in incoming) {
                             if (frame is Frame.Text) {
                                 handleWsCommand(frame.readText())
                             }
                         }
                     } finally {
-                        wsSessions.remove(this)
-                        BridgeState.update { it.copy(connectedClients = wsSessions.size) }
+                        wsChannels.remove(this)
+                        frameChannel.close()
+                        senderJob.cancel()
+                        BridgeState.update { it.copy(connectedClients = wsChannels.size) }
                     }
                 }
             }
@@ -617,7 +644,8 @@ class DroidHttpServer(
 
     fun stop() {
         screenCapture.onFrameAvailable = null
-        wsSessions.clear()
+        wsChannels.values.forEach { it.close() }
+        wsChannels.clear()
         BridgeState.update { it.copy(connectedClients = 0) }
         try {
             engine?.stop(300, 1000)

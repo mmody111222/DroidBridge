@@ -215,10 +215,10 @@ class DroidBridgeService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val contentText = "http://${st.lanIp}:${st.port}  •  PIN: ${st.token}"
+        val contentText = (st.tunnelUrl ?: "http://${st.lanIp}:${st.port}") + "  •  Token: ${st.token}"
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("DroidBridge Active")
+            .setContentTitle("AndroDive Active")
             .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(openIntent)

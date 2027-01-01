@@ -34,8 +34,8 @@ class McpHandler(
                         put("tools", JSONObject().apply { put("listChanged", false) })
                     })
                     put("serverInfo", JSONObject().apply {
-                        put("name", "droidbridge-android")
-                        put("version", "1.0.0")
+                        put("name", "androdive-android")
+                        put("version", "2.0.0")
                     })
                 }
             )

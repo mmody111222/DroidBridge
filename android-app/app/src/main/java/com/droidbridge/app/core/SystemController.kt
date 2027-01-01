@@ -63,8 +63,10 @@ class SystemController(private val context: Context) {
         val totalStorageMb = (statFs.blockCountLong * statFs.blockSizeLong) / (1024 * 1024)
 
         return JSONObject().apply {
-            put("app", "DroidBridge")
-            put("version", "1.0.0")
+            put("app", "AndroDive")
+            put("version", "2.0.0")
+            put("cursorEnabled", state.cursorEnabled)
+            put("isPausedByUser", state.isPausedByUser)
             put("model", Build.MODEL)
             put("manufacturer", Build.MANUFACTURER)
             put("device", Build.DEVICE)

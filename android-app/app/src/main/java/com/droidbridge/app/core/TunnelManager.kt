@@ -5,11 +5,17 @@ import android.net.ConnectivityManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.Inet4Address
 import java.util.regex.Pattern
 
+/**
+ * Manages embedded Android-native cloudflared with automatic session continuity
+ * (exponential backoff reconnect when network drops or phone locks/wakes).
+ */
 class TunnelManager(private val context: Context) {
 
     companion object {
@@ -27,8 +33,11 @@ class TunnelManager(private val context: Context) {
         fun hasCloudflaredBinary(context: Context): Boolean = getBinaryFile(context) != null
     }
 
+    @Volatile
     private var process: Process? = null
-    private var readerJob: Job? = null
+    private var supervisorJob: Job? = null
+    @Volatile
+    private var shouldRun: Boolean = false
 
     private fun ensureCaBundle(): File? {
         return try {
@@ -58,97 +67,117 @@ class TunnelManager(private val context: Context) {
             return
         }
 
-        BridgeState.update { it.copy(tunnelStatus = "Starting Cloudflare Tunnel...", tunnelUrl = null) }
+        shouldRun = true
+        supervisorJob = scope.launch(Dispatchers.IO) {
+            var attempt = 0
+            while (isActive && shouldRun) {
+                attempt++
+                val statusPrefix = if (attempt == 1) "Connecting tunnel..." else "Reconnecting tunnel (attempt $attempt)..."
+                BridgeState.update { it.copy(tunnelStatus = statusPrefix) }
 
-        readerJob = scope.launch(Dispatchers.IO) {
-            try {
-                val caFile = ensureCaBundle()
-                val cmd = if (namedToken.isNotBlank()) {
-                    listOf(
-                        bin.absolutePath,
-                        "tunnel",
-                        "--no-autoupdate",
-                        "--edge-ip-version", "4",
-                        "--protocol", "http2",
-                        "--metrics", "127.0.0.1:0",
-                        "run",
-                        "--token", namedToken.trim()
-                    )
-                } else {
-                    listOf(
-                        bin.absolutePath,
-                        "tunnel",
-                        "--no-autoupdate",
-                        "--edge-ip-version", "4",
-                        "--protocol", "http2",
-                        "--metrics", "127.0.0.1:0",
-                        "--url", "http://127.0.0.1:$port"
-                    )
+                val connectedAtLeastOnce = runSingleTunnelProcess(bin, port, namedToken)
+                if (!shouldRun || !isActive) break
+
+                if (connectedAtLeastOnce) {
+                    attempt = 0
                 }
-
-                val pb = ProcessBuilder(cmd)
-                pb.redirectErrorStream(true)
-                pb.directory(context.filesDir)
-                val env = pb.environment()
-                env["HOME"] = context.filesDir.absolutePath
-                env["TMPDIR"] = context.cacheDir.absolutePath
-                env["SSL_CERT_DIR"] = "/system/etc/security/cacerts:/apex/com.android.conscrypt/cacerts"
-                if (caFile != null && caFile.exists()) {
-                    env["SSL_CERT_FILE"] = caFile.absolutePath
+                val backoffMs = when {
+                    attempt <= 1 -> 3000L
+                    attempt == 2 -> 6000L
+                    attempt == 3 -> 12000L
+                    else -> 20000L
                 }
-                val sysDns = detectSystemDns()
-                if (sysDns.isNotBlank()) {
-                    env["DROIDBRIDGE_DNS"] = sysDns
-                }
+                BridgeState.log("Tunnel", "RETRY", "Reconnecting in ${backoffMs / 1000}s")
+                delay(backoffMs)
+            }
+        }
+    }
 
-                val proc = pb.start()
-                process = proc
+    private fun runSingleTunnelProcess(bin: File, port: Int, namedToken: String): Boolean {
+        var connected = false
+        try {
+            val caFile = ensureCaBundle()
+            val cmd = if (namedToken.isNotBlank()) {
+                listOf(
+                    bin.absolutePath,
+                    "tunnel",
+                    "--no-autoupdate",
+                    "--edge-ip-version", "4",
+                    "--protocol", "http2",
+                    "--metrics", "127.0.0.1:0",
+                    "run",
+                    "--token", namedToken.trim()
+                )
+            } else {
+                listOf(
+                    bin.absolutePath,
+                    "tunnel",
+                    "--no-autoupdate",
+                    "--edge-ip-version", "4",
+                    "--protocol", "http2",
+                    "--metrics", "127.0.0.1:0",
+                    "--url", "http://127.0.0.1:$port"
+                )
+            }
 
-                if (namedToken.isNotBlank()) {
-                    BridgeState.update { it.copy(tunnelStatus = "Connecting (Cloudflare Named Tunnel)...") }
-                    BridgeState.log("Tunnel", "NAMED_TUNNEL_STARTING", "Using configured Zero Trust token")
-                }
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            pb.directory(context.filesDir)
+            val env = pb.environment()
+            env["HOME"] = context.filesDir.absolutePath
+            env["TMPDIR"] = context.cacheDir.absolutePath
+            env["SSL_CERT_DIR"] = "/system/etc/security/cacerts:/apex/com.android.conscrypt/cacerts"
+            if (caFile != null && caFile.exists()) {
+                env["SSL_CERT_FILE"] = caFile.absolutePath
+            }
+            val sysDns = detectSystemDns()
+            if (sysDns.isNotBlank()) {
+                env["DROIDBRIDGE_DNS"] = sysDns
+            }
 
-                var lastErrLine = ""
-                proc.inputStream.bufferedReader().useLines { lines ->
-                    for (line in lines) {
-                        val trimmed = line.trim()
-                        if (trimmed.isEmpty()) continue
-                        if (trimmed.contains(" ERR ") || trimmed.contains("FTL ") || trimmed.contains("failed to request quick Tunnel", ignoreCase = true)) {
-                            lastErrLine = trimmed.take(150)
-                            BridgeState.log("Tunnel", "ERR", lastErrLine)
+            val proc = pb.start()
+            process = proc
+
+            var lastErrLine = ""
+            proc.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty()) continue
+                    if (trimmed.contains(" ERR ") || trimmed.contains("FTL ") || trimmed.contains("failed to request quick Tunnel", ignoreCase = true)) {
+                        lastErrLine = trimmed.take(150)
+                        BridgeState.log("Tunnel", "ERR", lastErrLine)
+                    }
+                    val matcher = QUICK_TUNNEL_REGEX.matcher(trimmed)
+                    if (matcher.find()) {
+                        val url = matcher.group()
+                        connected = true
+                        BridgeState.update {
+                            it.copy(tunnelUrl = url, tunnelStatus = "Online")
                         }
-                        val matcher = QUICK_TUNNEL_REGEX.matcher(trimmed)
-                        if (matcher.find()) {
-                            val url = matcher.group()
-                            BridgeState.update {
-                                it.copy(tunnelUrl = url, tunnelStatus = "Online")
-                            }
-                            BridgeState.log("Tunnel", "ONLINE", url)
-                        } else if (trimmed.contains("Registered tunnel connection", ignoreCase = true)) {
-                            BridgeState.update { st ->
-                                st.copy(tunnelStatus = if (st.tunnelUrl != null) "Online" else "Online (Named Tunnel)")
-                            }
+                        BridgeState.log("Tunnel", "ONLINE", url)
+                    } else if (trimmed.contains("Registered tunnel connection", ignoreCase = true)) {
+                        connected = true
+                        BridgeState.update { st ->
+                            st.copy(tunnelStatus = if (st.tunnelUrl != null) "Online" else "Online (Named Tunnel)")
                         }
                     }
                 }
+            }
 
-                val exitCode = proc.waitFor()
-                if (process === proc) {
-                    val reason = if (lastErrLine.isNotBlank()) "Exit $exitCode: $lastErrLine" else "Stopped (exit $exitCode)"
-                    BridgeState.update {
-                        it.copy(tunnelUrl = null, tunnelStatus = reason)
-                    }
-                    BridgeState.log("Tunnel", "EXITED", reason)
-                }
-            } catch (e: Exception) {
+            val exitCode = proc.waitFor()
+            if (process === proc && shouldRun) {
+                val reason = if (lastErrLine.isNotBlank()) "Dropped ($exitCode): $lastErrLine" else "Disconnected (exit $exitCode)"
+                BridgeState.update { it.copy(tunnelUrl = null, tunnelStatus = reason) }
+                BridgeState.log("Tunnel", "EXITED", reason)
+            }
+        } catch (e: Exception) {
+            if (shouldRun) {
                 val msg = e.message ?: "Failed"
-                BridgeState.update {
-                    it.copy(tunnelUrl = null, tunnelStatus = "Error: $msg")
-                }
+                BridgeState.update { it.copy(tunnelUrl = null, tunnelStatus = "Error: $msg") }
                 BridgeState.log("Tunnel", "ERROR", msg)
             }
         }
+        return connected
     }
 
     private fun detectSystemDns(): String {
@@ -167,14 +196,15 @@ class TunnelManager(private val context: Context) {
     }
 
     fun stop() {
+        shouldRun = false
         try {
             process?.destroy()
             process?.destroyForcibly()
         } catch (_: Exception) {
         }
         process = null
-        readerJob?.cancel()
-        readerJob = null
+        supervisorJob?.cancel()
+        supervisorJob = null
         BridgeState.update { it.copy(tunnelUrl = null, tunnelStatus = "Stopped") }
     }
 }

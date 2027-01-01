@@ -12,8 +12,11 @@
       recordStart: "تسجيل فيديو",
       recordStop: "إيقاف التسجيل",
       uiOverlay: "مربعات العناصر",
-      emptyTitle: "افتح تطبيق DroidBridge على الموبايل واضغط START",
-      emptyDesc: "انسخ رابط IP:Port أو رابط النفق مع رمز الدخول، ثم اضغط اتصال بجهاز للتحكم المباشر من المتصفح أو ربط Muse و Instinct.",
+      cursorToggle: "المؤشر: ON",
+      pausedByTouch: "تم إيقاف التحكم مؤقتاً لأنك لمست شاشة الموبايل",
+      resumeBtn: "كمل",
+      emptyTitle: "افتح تطبيق AndroDive على الموبايل واضغط START",
+      emptyDesc: "انسخ رابط IP:Port أو رابط النفق مع رمز الدخول، ثم اضغط اتصال بجهاز للتحكم المباشر من المتصفح أو ربط أي وكيل AI.",
       connectNow: "إدخال بيانات الجهاز الآن",
       sendText: "إرسال",
       tabApps: "التطبيقات",
@@ -55,8 +58,11 @@
       recordStart: "Record MP4",
       recordStop: "Stop Recording",
       uiOverlay: "UI Boxes",
-      emptyTitle: "Open DroidBridge on Android and press START",
-      emptyDesc: "Copy your LAN IP:Port or Tunnel URL with the Access Token, then connect to mirror and control your device or wire Muse and Instinct.",
+      cursorToggle: "Cursor: ON",
+      pausedByTouch: "Automation paused because you touched the phone screen",
+      resumeBtn: "Resume",
+      emptyTitle: "Open AndroDive on Android and press START",
+      emptyDesc: "Copy your LAN IP:Port or Tunnel URL with the Access Token, then connect to mirror and control your device or wire any AI agent.",
       connectNow: "Enter Device Details",
       sendText: "Send",
       tabApps: "Apps",
@@ -99,7 +105,11 @@
     ws: null,
     streamPaused: false,
     isRecording: false,
+    cursorEnabled: true,
+    isPausedByUser: false,
     showOverlay: false,
+    renderingFrame: false,
+    reconnectAttempts: 0,
     screenW: 1080,
     screenH: 2400,
     uiElements: [],
@@ -146,6 +156,10 @@
     $("btnPauseStream").textContent = state.streamPaused ? dict.resumeStream : dict.pauseStream;
     $("btnRecordToggle").textContent = state.isRecording ? dict.recordStop : dict.recordStart;
     $("btnRecordToggle").classList.toggle("active", state.isRecording);
+    $("btnCursorToggle").textContent = state.lang === "ar"
+      ? `المؤشر: ${state.cursorEnabled ? "ON" : "OFF"}`
+      : `Cursor: ${state.cursorEnabled ? "ON" : "OFF"}`;
+    $("pauseBanner").classList.toggle("hidden", !state.isPausedByUser);
   }
 
   function normalizeBaseUrl(raw) {
@@ -176,7 +190,7 @@
 
   function setControlsEnabled(enabled) {
     const ids = [
-      "btnPauseStream", "btnScreenshot", "btnRecordToggle", "btnOverlayToggle",
+      "btnCursorToggle", "btnPauseStream", "btnScreenshot", "btnRecordToggle", "btnOverlayToggle",
       "remoteTextInput", "btnSendText", "btnSendEnter",
       "fpsRange", "qualRange", "scaleRange"
     ];
@@ -199,15 +213,19 @@
       state.screenW = info.screenWidth || state.screenW;
       state.screenH = info.screenHeight || state.screenH;
       state.isRecording = !!info.isRecording;
+      if (typeof info.cursorEnabled === "boolean") state.cursorEnabled = info.cursorEnabled;
+      state.isPausedByUser = !!info.isPausedByUser;
       $("deviceModelTag").textContent = `${info.manufacturer || ""} ${info.model || "Android"}`.trim();
       $("batteryTag").textContent = `${info.batteryPercent ?? "--"}%${info.isCharging ? " +" : ""}`;
       $("statusSummary").textContent = `${state.baseUrl} | Android ${info.androidVersion || ""}`;
       updateDynamicLabels();
     } else if (!online) {
+      state.isPausedByUser = false;
       $("deviceModelTag").textContent = "No Device";
       $("streamFpsTag").textContent = "0 fps";
       $("batteryTag").textContent = "--%";
       $("statusSummary").textContent = I18N[state.lang].disconnected;
+      updateDynamicLabels();
     }
     renderAiSnippets();
   }
@@ -266,6 +284,10 @@
     const canvas = $("screenCanvas");
     const ctx = canvas.getContext("2d");
 
+    ws.onopen = () => {
+      state.reconnectAttempts = 0;
+    };
+
     ws.onmessage = async (ev) => {
       if (typeof ev.data === "string") {
         try {
@@ -274,6 +296,8 @@
             state.screenW = msg.screenWidth || state.screenW;
             state.screenH = msg.screenHeight || state.screenH;
             state.isRecording = !!msg.isRecording;
+            if (typeof msg.cursorEnabled === "boolean") state.cursorEnabled = msg.cursorEnabled;
+            state.isPausedByUser = !!msg.isPausedByUser;
             updateDynamicLabels();
             if (!msg.screenCapture) {
               fetchFallbackScreenshot();
@@ -283,18 +307,41 @@
         return;
       }
 
-      if (state.streamPaused) return;
+      if (state.streamPaused || state.renderingFrame) return;
+      state.renderingFrame = true;
       try {
-        const bmp = await createImageBitmap(ev.data);
-        if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-          canvas.width = bmp.width;
-          canvas.height = bmp.height;
-          const ov = $("overlayCanvas");
-          ov.width = bmp.width;
-          ov.height = bmp.height;
+        const blob = ev.data instanceof Blob ? ev.data : new Blob([ev.data], { type: "image/jpeg" });
+        if (typeof createImageBitmap === "function") {
+          const bmp = await createImageBitmap(blob);
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+            const ov = $("overlayCanvas");
+            ov.width = bmp.width;
+            ov.height = bmp.height;
+          }
+          ctx.drawImage(bmp, 0, 0);
+          bmp.close();
+        } else {
+          await new Promise((resolve) => {
+            const img = new Image();
+            const url = URL.createObjectURL(blob);
+            img.onload = () => {
+              if (canvas.width !== img.width || canvas.height !== img.height) {
+                canvas.width = img.width;
+                canvas.height = img.height;
+                const ov = $("overlayCanvas");
+                ov.width = img.width;
+                ov.height = img.height;
+              }
+              ctx.drawImage(img, 0, 0);
+              URL.revokeObjectURL(url);
+              resolve();
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); resolve(); };
+            img.src = url;
+          });
         }
-        ctx.drawImage(bmp, 0, 0);
-        bmp.close();
 
         state.frameCount++;
         const now = Date.now();
@@ -304,14 +351,19 @@
           state.lastFpsTick = now;
         }
         if (state.showOverlay) drawUiOverlay();
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        state.renderingFrame = false;
+      }
     };
 
     ws.onclose = () => {
       if (state.connected && state.ws === ws) {
+        state.reconnectAttempts = Math.min(state.reconnectAttempts + 1, 6);
+        const delayMs = Math.min(1500 * state.reconnectAttempts, 10000);
         setTimeout(() => {
           if (state.connected) openScreenWebSocket();
-        }, 2000);
+        }, delayMs);
       }
     };
   }
@@ -769,6 +821,31 @@ curl -H "Authorization: Bearer ${tok}" "${url}/api/screenshot" -o screen.jpg`;
     });
 
     // Stream toolbar
+    $("btnCursorToggle").addEventListener("click", async () => {
+      if (!state.connected) return;
+      const next = !state.cursorEnabled;
+      try {
+        await api("/api/cursor/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) });
+        state.cursorEnabled = next;
+        updateDynamicLabels();
+        showToast(next ? "Visual cursor ON" : "Visual cursor OFF");
+      } catch (e) {
+        showToast(e.message);
+      }
+    });
+
+    $("btnResumeControl").addEventListener("click", async () => {
+      if (!state.connected) return;
+      try {
+        await api("/api/control/resume", { method: "POST" });
+        state.isPausedByUser = false;
+        updateDynamicLabels();
+        showToast("Control resumed");
+      } catch (e) {
+        showToast(e.message);
+      }
+    });
+
     $("btnPauseStream").addEventListener("click", () => {
       state.streamPaused = !state.streamPaused;
       updateDynamicLabels();
