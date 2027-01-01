@@ -41,6 +41,8 @@
       tokenLabel: "رمز الدخول (Access Token)",
       disconnectBtn: "قطع الاتصال",
       connectSubmit: "اتصال الآن",
+      typePlaceholder: "اكتب نصاً بالعربية أو الإنجليزية لإرساله للموبايل...",
+      searchAppsPlaceholder: "ابحث عن تطبيق لفتحه...",
       mixedContentNote: "ملاحظة: للاتصال المباشر عبر IP محلي (HTTP) افتح رابط الموبايل مباشرة في المتصفح (http://IP:8765). أما من صفحة Cloudflare Pages (HTTPS) فاستخدم رابط Cloudflare Tunnel (https://*.trycloudflare.com) أو Tailscale HTTPS."
     },
     en: {
@@ -82,6 +84,8 @@
       tokenLabel: "Access Token",
       disconnectBtn: "Disconnect",
       connectSubmit: "Connect",
+      typePlaceholder: "Type Arabic or English text to send to phone...",
+      searchAppsPlaceholder: "Search installed apps...",
       mixedContentNote: "Note: For direct local HTTP IP access, open http://IP:8765 directly in your browser. From HTTPS Cloudflare Pages, connect via Cloudflare Tunnel (https://*.trycloudflare.com) or Tailscale HTTPS."
     }
   };
@@ -124,6 +128,10 @@
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const k = el.getAttribute("data-i18n");
       if (dict[k]) el.textContent = dict[k];
+    });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-placeholder");
+      if (dict[k]) el.setAttribute("placeholder", dict[k]);
     });
     updateDynamicLabels();
   }

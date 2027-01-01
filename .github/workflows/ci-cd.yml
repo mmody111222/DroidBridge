@@ -73,6 +73,7 @@ jobs:
           NDK_BIN="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p android-app/app/src/main/jniLibs/arm64-v8a
           git clone --depth 1 https://github.com/cloudflare/cloudflared.git /tmp/cloudflared
+          cp scripts/android_dns_fix.go /tmp/cloudflared/cmd/cloudflared/android_dns_fix.go
           cd /tmp/cloudflared
           CGO_ENABLED=1 \
           GOOS=android \

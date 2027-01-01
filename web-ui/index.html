@@ -79,7 +79,7 @@
 
         <form class="text-send-form" id="textSendForm">
           <label for="remoteTextInput" class="sr-only">Text to type on Android</label>
-          <input type="text" id="remoteTextInput" class="input" placeholder="اكتب نصاً بالعربية أو الإنجليزية لإرساله للموبايل..." disabled />
+          <input type="text" id="remoteTextInput" class="input" data-i18n-placeholder="typePlaceholder" placeholder="اكتب نصاً بالعربية أو الإنجليزية لإرساله للموبايل..." disabled />
           <button type="submit" class="btn btn-primary btn-sm" id="btnSendText" data-i18n="sendText" disabled>إرسال</button>
           <button type="button" class="btn btn-ghost btn-sm" id="btnSendEnter" disabled>Enter</button>
         </form>
@@ -117,7 +117,7 @@
       <div class="tab-panel active" id="panel-apps" role="tabpanel">
         <div class="panel-header">
           <label for="appSearch" class="sr-only">Search apps</label>
-          <input type="search" id="appSearch" class="input" placeholder="ابحث عن تطبيق لفتحه..." />
+          <input type="search" id="appSearch" class="input" data-i18n-placeholder="searchAppsPlaceholder" placeholder="ابحث عن تطبيق لفتحه..." />
           <label class="checkbox-inline">
             <input type="checkbox" id="chkSystemApps" />
             <span data-i18n="showSystem">تطبيقات النظام</span>
