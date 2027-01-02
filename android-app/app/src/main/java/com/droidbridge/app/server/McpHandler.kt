@@ -6,6 +6,7 @@ import com.droidbridge.app.core.ScreenCaptureManager
 import com.droidbridge.app.core.SystemController
 import com.droidbridge.app.service.DroidAccessibilityService
 import com.droidbridge.app.service.DroidNotificationListener
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -195,6 +196,118 @@ class McpHandler(
                     textToolResult(id, DroidNotificationListener.getActiveNotificationsJson().toString())
                 }
 
+                // Batch several actions in ONE call: saves a full round-trip per step.
+                "android_sequence" -> {
+                    val steps = args.optJSONArray("steps") ?: JSONArray()
+                    val observe = args.optBoolean("observe", false)
+                    val results = JSONArray()
+                    val started = System.currentTimeMillis()
+                    for (i in 0 until steps.length()) {
+                        val s = steps.optJSONObject(i) ?: continue
+                        val action = s.optString("action", "").lowercase()
+                        val r = JSONObject().put("i", i).put("action", action)
+                        try {
+                            when (action) {
+                                "tap" -> {
+                                    val (w, h) = systemController.getScreenMetrics()
+                                    val x = if (s.has("nx")) (s.getDouble("nx") * w).toFloat() else s.optDouble("x", 0.0).toFloat()
+                                    val y = if (s.has("ny")) (s.getDouble("ny") * h).toFloat() else s.optDouble("y", 0.0).toFloat()
+                                    r.put("ok", acc?.tap(x, y, s.optLong("durationMs", 55L)) ?: false)
+                                }
+                                "tap_element" -> {
+                                    val pair = acc?.tapElement(
+                                        s.optString("text").ifBlank { null },
+                                        s.optString("id").ifBlank { null },
+                                        s.optString("desc").ifBlank { null },
+                                        s.optInt("index", 0)
+                                    ) ?: Pair(false, "Accessibility Service is not enabled.")
+                                    r.put("ok", pair.first).put("message", pair.second)
+                                }
+                                "type" -> r.put(
+                                    "ok",
+                                    acc?.inputText(
+                                        s.optString("text", ""),
+                                        s.optBoolean("clear", false),
+                                        s.optBoolean("submit", false)
+                                    ) ?: false
+                                )
+                                "key" -> {
+                                    val a = s.optString("action", "")
+                                    val ok = when (a.lowercase()) {
+                                        "volume_up", "volume_down", "mute" -> systemController.adjustVolume(a)
+                                        else -> acc?.performKeyAction(a) ?: false
+                                    }
+                                    r.put("ok", ok)
+                                }
+                                "swipe" -> r.put(
+                                    "ok",
+                                    acc?.swipe(
+                                        s.optDouble("x1", 500.0).toFloat(), s.optDouble("y1", 1500.0).toFloat(),
+                                        s.optDouble("x2", 500.0).toFloat(), s.optDouble("y2", 500.0).toFloat(),
+                                        s.optLong("durationMs", 300L)
+                                    ) ?: false
+                                )
+                                "wait" -> { delay(s.optLong("ms", 250L)); r.put("ok", true) }
+                                "shell" -> r.put(
+                                    "result",
+                                    systemController.runShell(s.optString("command", ""), s.optLong("timeoutMs", 15000L))
+                                )
+                                "open_url" -> {
+                                    val (ok, msg) = systemController.openIntent(null, s.optString("url", ""), null)
+                                    r.put("ok", ok).put("message", msg)
+                                }
+                                else -> r.put("ok", false).put("error", "unknown action: $action")
+                            }
+                        } catch (e: Exception) {
+                            r.put("ok", false).put("error", e.message)
+                        }
+                        results.put(r)
+                    }
+                    val summary = JSONObject()
+                        .put("steps", results)
+                        .put("elapsedMs", System.currentTimeMillis() - started)
+                    val content = JSONArray().put(JSONObject().put("type", "text").put("text", summary.toString()))
+                    if (observe) {
+                        if (acc != null) content.put(
+                            JSONObject().put("type", "text").put("text", acc.dumpUiTree(true).toString())
+                        )
+                        val shot = screenCapture.getLatestJpegFrame()
+                            ?: acc?.takeAccessibilityScreenshot(75, 0.75f)
+                        if (shot != null) content.put(
+                            JSONObject()
+                                .put("type", "image")
+                                .put("data", Base64.encodeToString(shot, Base64.NO_WRAP))
+                                .put("mimeType", "image/jpeg")
+                        )
+                    }
+                    okResponse(id, JSONObject().put("content", content))
+                }
+
+                // UI tree + screenshot in a single round-trip.
+                "android_observe" -> {
+                    val wantTree = args.optBoolean("uiTree", true)
+                    val wantShot = args.optBoolean("screenshot", true)
+                    val content = JSONArray()
+                    if (wantTree) {
+                        if (acc == null) content.put(
+                            JSONObject().put("type", "text").put("text", "Accessibility Service is not enabled.")
+                        ) else content.put(
+                            JSONObject().put("type", "text").put("text", acc.dumpUiTree(true).toString())
+                        )
+                    }
+                    if (wantShot) {
+                        val shot = screenCapture.getLatestJpegFrame()
+                            ?: acc?.takeAccessibilityScreenshot(75, 0.75f)
+                        if (shot != null) content.put(
+                            JSONObject()
+                                .put("type", "image")
+                                .put("data", Base64.encodeToString(shot, Base64.NO_WRAP))
+                                .put("mimeType", "image/jpeg")
+                        )
+                    }
+                    okResponse(id, JSONObject().put("content", content))
+                }
+
                 else -> toolErrorResult(id, "Unknown tool: $name")
             }
         } catch (e: Exception) {
@@ -282,6 +395,14 @@ class McpHandler(
             "setText" to ("string" to "Optional text to copy into clipboard")
         ))
         add("android_notifications", "Read active Android notifications.")
+        add("android_sequence", "Run several device actions in ONE call (tap, tap_element, type, key, swipe, wait, shell, open_url) and return one combined result. Set observe=true to also return the UI tree and a screenshot at the end.", mapOf(
+            "steps" to ("array" to "List of {action,...} objects executed in order"),
+            "observe" to ("boolean" to "Also return UI tree + screenshot at the end")
+        ), listOf("steps"))
+        add("android_observe", "Return the UI tree and a screenshot together in a single round-trip.", mapOf(
+            "uiTree" to ("boolean" to "Include the accessibility UI tree (default true)"),
+            "screenshot" to ("boolean" to "Include a JPEG screenshot (default true)")
+        ))
         return tools
     }
 

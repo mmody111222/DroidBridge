@@ -210,6 +210,22 @@ class CursorOverlayManager(private val context: Context) {
             strokeCap = Paint.Cap.ROUND
         }
 
+        // Laser dot paints: soft glow, mid ring, bright core
+        private val pointerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(55, 16, 185, 129)
+            style = Paint.Style.FILL
+        }
+
+        private val pointerMidPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(150, 16, 185, 129)
+            style = Paint.Style.FILL
+        }
+
+        private val pointerCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+
         private val pointerPath = Path()
 
         init {
@@ -252,30 +268,20 @@ class CursorOverlayManager(private val context: Context) {
                 canvas.drawLine(swipeStartX, swipeStartY, cursorX, cursorY, trailPaint)
             }
 
-            // Draw expanding tap pulse
+            // Draw expanding tap pulse (light, laser-like)
             if (rippleProgress < 1f) {
-                val radius = (8f + 26f * rippleProgress) * density
-                val alpha = ((1f - rippleProgress) * 210).toInt().coerceIn(0, 255)
+                val radius = (3f + 14f * rippleProgress) * density
+                val alpha = ((1f - rippleProgress) * 150).toInt().coerceIn(0, 255)
                 rippleRingPaint.alpha = alpha
                 rippleFillPaint.alpha = (alpha * 0.28f).toInt()
                 canvas.drawCircle(rippleX, rippleY, radius, rippleFillPaint)
                 canvas.drawCircle(rippleX, rippleY, radius, rippleRingPaint)
             }
 
-            // Draw crisp high-contrast vector mouse arrow anchored at exact tip (cursorX, cursorY)
-            val s = 1.35f * density
-            pointerPath.reset()
-            pointerPath.moveTo(cursorX, cursorY)
-            pointerPath.lineTo(cursorX, cursorY + 24f * s)
-            pointerPath.lineTo(cursorX + 6.5f * s, cursorY + 18.5f * s)
-            pointerPath.lineTo(cursorX + 11.5f * s, cursorY + 27f * s)
-            pointerPath.lineTo(cursorX + 15f * s, cursorY + 25f * s)
-            pointerPath.lineTo(cursorX + 10f * s, cursorY + 16.5f * s)
-            pointerPath.lineTo(cursorX + 18f * s, cursorY + 16.5f * s)
-            pointerPath.close()
-
-            canvas.drawPath(pointerPath, pointerFillPaint)
-            canvas.drawPath(pointerPath, pointerStrokePaint)
+            // Draw a light laser dot anchored at the exact touch point (cursorX, cursorY)
+            canvas.drawCircle(cursorX, cursorY, 7f * density, pointerGlowPaint)
+            canvas.drawCircle(cursorX, cursorY, 4f * density, pointerMidPaint)
+            canvas.drawCircle(cursorX, cursorY, 2f * density, pointerCorePaint)
         }
     }
 }

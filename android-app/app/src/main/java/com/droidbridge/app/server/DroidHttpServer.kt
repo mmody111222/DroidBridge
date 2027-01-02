@@ -570,6 +570,36 @@ class DroidHttpServer(
                     call.respondJson(resp)
                 }
 
+                // MCP over one persistent WebSocket: many JSON-RPC calls per connection,
+                // no new HTTP round-trip per action.
+                webSocket("/ws/mcp") {
+                    val tokenParam = call.request.queryParameters["token"]
+                        ?: call.request.header("X-DroidBridge-Token")
+                        ?: call.request.header(HttpHeaders.Authorization)?.removePrefix("Bearer ")?.trim()
+                    if (tokenParam != BridgeState.state.value.token) {
+                        send(Frame.Text(JSONObject().put("type", "error").put("message", "Unauthorized").toString()))
+                        return@webSocket
+                    }
+                    BridgeState.log("MCP", "WS_CONNECTED", "Streamable MCP over WebSocket")
+                    try {
+                        for (frame in incoming) {
+                            if (frame is Frame.Text) {
+                                val resp = try {
+                                    mcpHandler.handleJsonRpc(frame.readText())
+                                } catch (e: Exception) {
+                                    JSONObject()
+                                        .put("jsonrpc", "2.0")
+                                        .put("id", JSONObject.NULL)
+                                        .put("error", JSONObject().put("code", -32603).put("message", "Internal error: ${e.message}"))
+                                }
+                                send(Frame.Text(resp.toString()))
+                            }
+                        }
+                    } finally {
+                        BridgeState.log("MCP", "WS_CLOSED", "MCP WebSocket closed")
+                    }
+                }
+
                 // Real-time WebSocket: Binary JPEG screen frames + Instant Touch/Key Control
                 webSocket("/ws/screen") {
                     val tokenParam = call.request.queryParameters["token"]
